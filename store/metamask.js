@@ -153,7 +153,15 @@ const actions = {
   ) {
     try {
       const { ethAccount, netId } = state
-      const gasParams = rootGetters['fees/getGasPriceParams']
+      const gasParams = { ...rootGetters['fees/getGasPriceParams'] }
+      if (Number(netId) === 1 && gasParams.maxFeePerGas) {
+        // Mainnet: leave room for base fee growth, maxFeePerGas = 2 * baseFee + tip
+        const baseFee = BN(gasParams.maxFeePerGas).minus(gasParams.maxPriorityFeePerGas)
+        gasParams.maxFeePerGas = '0x' + baseFee.plus(gasParams.maxFeePerGas).toString(16)
+      } else if (Number(netId) === 1) {
+        // Mainnet without an EIP-1559 estimate: no legacy gasPrice, the wallet sets EIP-1559 fees itself
+        delete gasParams.gasPrice
+      }
 
       const callParams = {
         method,
