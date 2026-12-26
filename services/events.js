@@ -1,17 +1,119 @@
 import Web3 from 'web3'
 
 import graph from '@/services/graph'
+import { fromPoolIndex } from '@/services/eventIndex'
 import { download } from '@/store/snark'
 import networkConfig, { enabledChains, blockSyncInterval } from '@/networkConfig'
 import InstanceABI from '@/abis/Instance.abi.json'
 import { CONTRACT_INSTANCES, eventsType, httpConfig } from '@/constants'
-import { sleep, flattenNArray, formatEvents, capitalizeFirstLetter } from '@/utils'
+import { sleep, formatEvents, capitalizeFirstLetter } from '@/utils'
 
 let store
 if (process.browser) {
   window.onNuxtReady(({ $store }) => {
     store = $store
   })
+}
+
+const MAX_REQUESTS = 5 // eth_getLogs requests at the same time, for all pools together
+const UPDATE_LIFETIME = 3 * 1000 // lookups within this time share one update
+const MIN_RANGE = 1000 // blocks, smaller requests are not tried
+const REORG_BLOCKS = blockSyncInterval / 2 // loaded again on the next update, also if the RPC node was behind
+
+let activeRequests = 0
+const waitingRequests = []
+
+async function requestLogs(getLogs, range, retries, currentBlock) {
+  const { fromBlock, toBlock } = range
+  const size = (toBlock === 'latest' ? currentBlock : toBlock) - fromBlock + 1
+
+  for (let attempt = 1; ; attempt++) {
+    let isTooWide = false
+
+    if (activeRequests < MAX_REQUESTS) {
+      activeRequests++
+    } else {
+      await new Promise((resolve) => waitingRequests.push(resolve))
+    }
+
+    try {
+      return await getLogs(range)
+    } catch (err) {
+      // Public RPCs have different limits, also behind one URL, so the same range is tried twice
+      isTooWide =
+        attempt > 1 &&
+        size > MIN_RANGE &&
+        size <= blockSyncInterval &&
+        /range|blocks|results/i.test(err.message)
+
+      if (attempt > retries && !isTooWide) {
+        throw err
+      }
+    } finally {
+      const next = waitingRequests.shift()
+      if (next) {
+        next()
+      } else {
+        activeRequests--
+      }
+    }
+
+    if (isTooWide) {
+      const middle = fromBlock + Math.floor(size / 2)
+      const first = await requestLogs(getLogs, { fromBlock, toBlock: middle - 1 }, retries)
+      return first.concat(await requestLogs(getLogs, { fromBlock: middle, toBlock }, retries, currentBlock))
+    }
+    // maximum 5 second buffer for rate-limiting
+    await sleep(1000 * attempt)
+  }
+}
+
+/**
+ * Loads logs from RPC in block ranges that don't overlap. Stops at the first range that can't be loaded:
+ * the returned events are complete up to lastBlock, the next update continues from there
+ */
+export async function scanLogs({
+  fromBlock,
+  currentBlock,
+  getLogs,
+  blockRange = blockSyncInterval,
+  onProgress
+}) {
+  const ranges = []
+  for (let from = fromBlock; from <= currentBlock; from += blockRange) {
+    const to = from + blockRange - 1
+    ranges.push({ fromBlock: from, toBlock: Math.min(to, currentBlock) })
+  }
+
+  if (ranges.length === 1) {
+    ranges[0].toBlock = 'latest'
+  }
+
+  const retries = ranges.length > 1 ? 5 : 1
+  let events = []
+
+  for (let i = 0; i < ranges.length; i += MAX_REQUESTS) {
+    const batch = ranges.slice(i, i + MAX_REQUESTS)
+    const results = await Promise.all(
+      batch.map((range) =>
+        requestLogs(getLogs, range, retries, currentBlock).catch((err) => ({ err, range }))
+      )
+    )
+
+    for (const result of results) {
+      if (result.err) {
+        console.error('scanLogs has error:', result.err.message)
+        return { events, lastBlock: result.range.fromBlock - 1, isComplete: false }
+      }
+      events = events.concat(result)
+    }
+
+    if (onProgress && ranges.length > 1) {
+      onProgress((i + batch.length) / ranges.length)
+    }
+  }
+
+  return { events, lastBlock: Math.max(fromBlock - 1, currentBlock), isComplete: true }
 }
 
 class EventService {
@@ -29,7 +131,10 @@ class EventService {
     this.contract = this.getContract({ netId, amount, currency })
 
     this.isNative = nativeCurrency === this.currency
-    this.hasCache = this.isNative && hasCache
+    this.hasCache = hasCache && (this.isNative || Number(netId) === 1)
+
+    this.updates = {}
+    this.reads = {}
   }
 
   getInstanceName(type) {
@@ -55,39 +160,93 @@ class EventService {
     return cachedEvents
   }
 
-  async updateEvents(type, cachedEvents) {
+  updateEvents(type, cachedEvents) {
+    if (!this.updates[type]) {
+      const clear = () => {
+        delete this.updates[type]
+      }
+      this.updates[type] = this.loadNewEvents(type, cachedEvents)
+      this.updates[type].then((r) => (r.isComplete ? setTimeout(clear, UPDATE_LIFETIME) : clear()), clear)
+    }
+
+    return this.updates[type]
+  }
+
+  async loadNewEvents(type, cachedEvents) {
     const { deployedBlock } = networkConfig[`netId${this.netId}`]
 
     const savedEvents = cachedEvents || (await this.getEvents(type))
 
-    let fromBlock = deployedBlock
-
-    if (savedEvents) {
-      fromBlock = savedEvents.lastBlock + 1
-    }
-
     const newEvents = await this.getEventsFromBlock({
       type,
-      fromBlock,
+      fromBlock: savedEvents?.lastBlock ? savedEvents.lastBlock + 1 : deployedBlock,
+      checkedBlock: savedEvents?.checkedBlock,
       graphMethod: `getAll${capitalizeFirstLetter(type)}s`
     })
 
-    const allEvents = [].concat(savedEvents?.events || [], newEvents?.events || []).sort((a, b) => {
+    // The newer one is right if a reorg has moved an event
+    const events = new Map()
+    for (const event of [].concat(savedEvents?.events || [], newEvents.events)) {
+      events.set(type === eventsType.DEPOSIT ? event.leafIndex : event.nullifierHash, event)
+    }
+
+    const allEvents = Array.from(events.values()).sort((a, b) => {
       if (a.leafIndex && b.leafIndex) {
         return a.leafIndex - b.leafIndex
       }
       return a.blockNumber - b.blockNumber
     })
-    const lastBlock = allEvents[allEvents.length - 1].blockNumber
 
-    this.saveEvents({ events: allEvents, lastBlock, type })
+    this.saveEvents({
+      type,
+      lastBlock: Math.max(newEvents.lastBlock, savedEvents?.checkedBlock || 0), // a failed update doesn't lower it
+      events: savedEvents?.isSaved ? newEvents.events : allEvents
+    })
 
     return {
       events: allEvents,
-      lastBlock
+      lastBlock: newEvents.lastBlock,
+      isComplete: newEvents.isComplete
     }
   }
+
+  // Prepares the following findEvent calls
+  async preload(type) {
+    const isIndexed = await fromPoolIndex(this, () => true)
+
+    if (!isIndexed) {
+      await this.updateEvents(type)
+    }
+  }
+
+  async getLatestDeposits() {
+    const status = await fromPoolIndex(this, (index) => index.status())
+
+    if (status) {
+      const { latest } = status.pools.find(({ id }) => id === `${this.currency}-${this.amount}`)
+      return latest.map(({ leafIndex, time }) => ({ leafIndex, timestamp: time }))
+    }
+
+    const graphEvents = await this.getEventsFromGraph({ methodName: 'getStatistic' })
+    return graphEvents?.events
+  }
+
+  // Only from the index
+  getMerkleProof(commitment) {
+    return fromPoolIndex(
+      this,
+      async (index, pool) =>
+        (await index.findDeposit(pool, commitment)) && index.merkleProof(pool, commitment)
+    )
+  }
+
   async findEvent({ eventName, eventToFind, type }) {
+    const indexedEvent = await fromPoolIndex(this, (index, pool) => index.findEvent(pool, type, eventToFind))
+
+    if (indexedEvent !== undefined) {
+      return indexedEvent ? { ...indexedEvent, timestamp: indexedEvent.time } : undefined
+    }
+
     const instanceName = this.getInstanceName(type)
 
     let event = await this.idb.getFromIndex({
@@ -100,18 +259,25 @@ class EventService {
       return event
     }
 
-    const savedEvents = await this.getEvents(type)
-    if (savedEvents) {
-      event = savedEvents.events.find((event) => event[eventName] === eventToFind)
+    let savedEvents
+    if (!this.updates[type]) {
+      if (!this.reads[type]) {
+        const clear = () => {
+          delete this.reads[type]
+        }
+        this.reads[type] = this.getEvents(type)
+        this.reads[type].then(clear, clear)
+      }
+      savedEvents = await this.reads[type]
+      event = savedEvents?.events.find((event) => event[eventName] === eventToFind)
       if (event) {
         return event
       }
     }
 
-    const freshEvents = await this.updateEvents(type)
-    event = freshEvents && freshEvents?.events.find((event) => event[eventName] === eventToFind)
+    const { events } = await this.updateEvents(type, savedEvents)
 
-    return event
+    return events.find((event) => event[eventName] === eventToFind)
   }
 
   getContract({ netId, amount, currency }) {
@@ -123,7 +289,7 @@ class EventService {
   async getEventsFromCache(type) {
     try {
       const instanceName = this.getInstanceName(type)
-      if (!CONTRACT_INSTANCES.includes(String(this.amount))) {
+      if (this.isNative && !CONTRACT_INSTANCES.includes(String(this.amount))) {
         console.error(`Amount doesn't includes in contract instances`)
         return
       }
@@ -160,62 +326,21 @@ class EventService {
         return undefined
       }
 
+      const lastUpdate = await this.idb.getFromIndex({
+        storeName: 'lastEvents',
+        indexName: 'name',
+        key: instanceName
+      })
+
       return {
         events: savedEvents,
-        lastBlock: savedEvents[savedEvents.length - 1].blockNumber
+        isSaved: true,
+        lastBlock: savedEvents[savedEvents.length - 1].blockNumber,
+        checkedBlock: lastUpdate?.blockNumber
       }
     } catch (err) {
       return undefined
     }
-  }
-
-  async getStatisticsRpc({ eventsCount }) {
-    const { deployedBlock } = networkConfig[`netId${this.netId}`]
-    const savedEvents = await this.getEvents(eventsType.DEPOSIT)
-
-    if (savedEvents.events.length) {
-      const { events } = await this.updateEvents(eventsType.DEPOSIT, savedEvents)
-      return events
-    }
-
-    const blockRange = Math.floor(blockSyncInterval / 2) - 1
-    const fromBlock = deployedBlock
-    const { blockDifference, currentBlockNumber } = await this.getBlocksDiff({ fromBlock })
-
-    let numberParts = blockDifference === 0 ? 1 : Math.ceil(blockDifference / blockRange)
-    const part = Math.ceil(blockDifference / numberParts)
-
-    let events = []
-    let toBlock = currentBlockNumber
-
-    if (fromBlock < currentBlockNumber) {
-      for (let i = 0; i < numberParts; i++) {
-        try {
-          await sleep(200)
-          const partOfEvents = await this.getEventsPartFromRpc({
-            fromBlock: toBlock - part,
-            toBlock,
-            type: eventsType.DEPOSIT
-          })
-
-          if (partOfEvents) {
-            events = events.concat(partOfEvents.events)
-            if (eventsCount <= events.length) {
-              break
-            }
-          }
-          toBlock -= part
-        } catch {
-          numberParts = numberParts + 1
-        }
-      }
-      if (eventsCount !== events.length) {
-        const savedEvents = await this.getEvents(eventsType.DEPOSIT)
-        events = events.concat(savedEvents?.events || [])
-      }
-    }
-
-    return events
   }
 
   async getEventsFromGraph({ fromBlock, methodName }) {
@@ -235,213 +360,51 @@ class EventService {
     }
   }
 
-  async getBlocksDiff({ fromBlock }) {
-    const currentBlockNumber = await this.factoryMethods.getBlockNumber()
-
-    return {
-      currentBlockNumber,
-      blockDifference: Math.ceil(currentBlockNumber - fromBlock)
-    }
-  }
-
-  getPastEvents({ fromBlock, toBlock, type }, shouldRetry = false, retries = 0) {
-    return new Promise((resolve, reject) => {
-      this.contract
-        .getPastEvents(capitalizeFirstLetter(type), {
-          fromBlock,
-          toBlock
-        })
-        .then((events) => resolve(events))
-        .catch((err) => {
-          retries++
-
-          // If provider.getBlockNumber returned last block that isn't accepted (happened on Avalanche/Gnosis),
-          // get events to last accepted block
-          if (err.message.includes('after last accepted block')) {
-            const acceptedBlock = parseInt(err.message.split('after last accepted block ')[1])
-            toBlock = acceptedBlock
-            // Retries to 0, because it is not RPC error
-            retries = 0
-          }
-
-          // maximum 5 second buffer for rate-limiting
-          if (shouldRetry) {
-            const shouldRetryAgain = retries < 5
-
-            sleep(1000 * retries).then(() =>
-              this.getPastEvents({ fromBlock, toBlock, type }, shouldRetryAgain, retries)
-                .then((events) => resolve(events))
-                .catch((_) => resolve(undefined))
-            )
-          } else {
-            reject(new Error(err))
-          }
-        })
-    })
-  }
-
-  async getEventsPartFromRpc(parameters, shouldRetry = false) {
-    try {
-      const { fromBlock, type } = parameters
-      const { currentBlockNumber } = await this.getBlocksDiff({ fromBlock })
-
-      if (fromBlock < currentBlockNumber) {
-        const eventsPart = await this.getPastEvents(parameters, shouldRetry)
-
-        if (eventsPart) {
-          if (eventsPart.length > 0) {
-            return {
-              events: formatEvents(eventsPart, type),
-              lastBlock: eventsPart[eventsPart.length - 1].blockNumber
-            }
-          } else {
-            return {
-              events: [],
-              lastBlock: fromBlock
-            }
-          }
-        } else {
-          return undefined
-        }
-      } else {
-        return {
-          events: [],
-          lastBlock: fromBlock
-        }
-      }
-    } catch (err) {
-      return undefined
-    }
-  }
-
-  createBatchRequest(batchArray) {
-    return batchArray.map(
-      (e, i) =>
-        new Promise((resolve) =>
-          sleep(20 * i).then(() =>
-            this.getEventsPartFromRpc({ ...e }, true).then((batch) => {
-              if (!batch) {
-                resolve([{ isFailedBatch: true, ...e }])
-              } else {
-                resolve(batch.events)
-              }
-            })
-          )
-        )
-    )
-  }
-
-  async getBatchEventsFromRpc({ fromBlock, type }) {
-    try {
-      const batchSize = 10
-
-      let [events, failed] = [[], []]
-      let lastBlock = fromBlock
-
-      const { blockDifference, currentBlockNumber } = await this.getBlocksDiff({ fromBlock })
-      const batchDigest = blockDifference === 0 ? 1 : Math.ceil(blockDifference / blockSyncInterval)
-
-      const blockDenom = Math.ceil(blockDifference / batchDigest)
-      const batchCount = Math.ceil(batchDigest / batchSize)
-
-      if (fromBlock < currentBlockNumber) {
-        this.updateEventProgress(0, type)
-
-        for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
-          const isLastBatch = batchIndex === batchCount - 1
-          const params = new Array(batchSize).fill('').map((_, i) => {
-            const toBlock = (i + 1) * blockDenom + lastBlock
-            const fromBlock = toBlock - blockDenom
-            return { fromBlock, toBlock, type }
-          })
-          const batch = await Promise.all(this.createBatchRequest(params))
-          const requests = flattenNArray(batch)
-
-          events = events.concat(requests.filter((e) => !e.isFailedBatch))
-          failed = failed.concat(requests.filter((e) => e.isFailedBatch))
-          lastBlock = params[batchSize - 1].toBlock
-
-          const progressIndex = batchIndex - failed.length / batchSize
-
-          if (isLastBatch && failed.length !== 0) {
-            const failedBatch = await Promise.all(this.createBatchRequest(failed))
-            const failedReqs = flattenNArray(failedBatch)
-            const failedRept = failedReqs.filter((e) => e.isFailedBatch)
-
-            if (failedRept.length === 0) {
-              events = events.concat(failedReqs)
-            } else {
-              throw new Error('Failed to batch events')
-            }
-          }
-          this.updateEventProgress(progressIndex / batchCount, type)
-        }
-
-        return {
-          lastBlock: events[events.length - 1].blockNumber,
-          events
-        }
-      } else {
-        return undefined
-      }
-    } catch (err) {
-      return undefined
-    }
-  }
-
   async getEventsFromRpc({ fromBlock, type }) {
     try {
-      const { blockDifference } = await this.getBlocksDiff({ fromBlock })
+      const { events, ...result } = await scanLogs({
+        fromBlock,
+        currentBlock: await this.factoryMethods.getBlockNumber(),
+        getLogs: (range) => this.contract.getPastEvents(capitalizeFirstLetter(type), range),
+        onProgress: (progress) => this.updateEventProgress(progress, type)
+      })
 
-      let events
-
-      if (blockDifference < blockSyncInterval) {
-        const rpcEvents = await this.getEventsPartFromRpc({ fromBlock, toBlock: 'latest', type })
-        events = rpcEvents?.events || []
-      } else {
-        const rpcEvents = await this.getBatchEventsFromRpc({ fromBlock, type })
-        events = rpcEvents?.events || []
-      }
-
-      return events
+      return { events: formatEvents(events, type), ...result }
     } catch (err) {
-      return []
+      return { events: [], lastBlock: fromBlock - 1, isComplete: false }
     }
   }
 
-  async getEventsFromBlock({ fromBlock, graphMethod, type }) {
-    try {
-      // ToDo think about undefined
-      const graphEvents = await this.getEventsFromGraph({ fromBlock, methodName: graphMethod })
-      const lastSyncBlock = fromBlock > graphEvents?.lastBlock ? fromBlock : graphEvents?.lastBlock
-      const rpcEvents = await this.getEventsFromRpc({ fromBlock: lastSyncBlock, type })
+  // RPC loads only the blocks after the reply of The Graph and after the last complete update
+  async getEventsFromBlock({ fromBlock, checkedBlock = 0, graphMethod, type }) {
+    const graphEvents = await this.getEventsFromGraph({ fromBlock, methodName: graphMethod })
+    const rpcEvents = await this.getEventsFromRpc({
+      fromBlock: Math.max(graphEvents?.lastBlock || fromBlock, checkedBlock - REORG_BLOCKS),
+      type
+    })
 
-      const allEvents = [].concat(graphEvents?.events || [], rpcEvents || [])
-      if (allEvents.length) {
-        return {
-          events: allEvents,
-          lastBlock: allEvents[allEvents.length - 1].blockNumber
-        }
-      }
-      return undefined
-    } catch (err) {
-      return undefined
+    return {
+      ...rpcEvents,
+      events: [].concat(graphEvents?.events || [], rpcEvents.events)
     }
   }
 
   async saveEvents({ events, lastBlock, type }) {
     try {
-      if (!events || !events.length || this.idb.isBlocked) {
+      if (this.idb.isBlocked) {
         return
       }
 
       const instanceName = this.getInstanceName(type)
 
-      await this.idb.createMultipleTransactions({
-        data: events,
-        storeName: instanceName
-      })
+      if (events.length) {
+        await this.idb.createMultipleTransactions({
+          data: events,
+          storeName: instanceName
+        })
+      }
 
+      // Only after the events are stored: the next update starts from this block
       await this.idb.putItem({
         data: {
           blockNumber: lastBlock,

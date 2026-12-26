@@ -26,6 +26,9 @@ export const eventsType = {
 
 export const CONTRACT_INSTANCES = ['0.1', '1', '10', '100', '1000']
 
+// Only event index data signed by this key is accepted
+export const INDEX_PUBLIC_KEY = '888e7ca62d4649b49fcc4554ecefbd3c370b243f8cb10fb9abc75a5868abcccd'
+
 export const INDEX_DB_ERROR = 'A mutation operation was attempted on a database that did not allow mutations.'
 
 export const ACTION = Object.freeze({
@@ -46,16 +49,6 @@ export const ACTION_GAS = Object.freeze({
 export const GAS_PRICES = ['low', 'standard', 'fast']
 
 export const addressType = { type: 'string', pattern: '^0x[a-fA-F0-9]{40}$' }
-
-// TODO auto update in yarn updateCache
-export const cachedEventsLength = {
-  mainnet: {
-    ENCRYPTED_NOTES: 16898
-  },
-  bsc: {
-    ENCRYPTED_NOTES: 11333
-  }
-}
 
 export const httpConfig = {
   // buffer for tor connections

@@ -109,6 +109,20 @@
         {{ hasErrorGraphApiKey.msg }}
       </p>
     </div>
+    <div v-if="isEthereumNetwork" class="field">
+      <b-field label="Event index URL (optional)" class="has-custom-field"> </b-field>
+      <div class="field has-custom-field">
+        <b-input
+          v-model="indexUrl"
+          type="text"
+          placeholder="https://tornado-index.tornadorefresh.workers.dev"
+          data-test="index_url"
+          :custom-class="isIndexUrlValid ? '' : 'is-warning'"
+          :use-html5-validation="false"
+        ></b-input>
+      </div>
+      <p v-if="!isIndexUrlValid" class="help is-warning">invalid</p>
+    </div>
     <div class="buttons buttons__halfwidth">
       <b-button type="is-primary" outlined data-test="button_reset_rpc" @mousedown.prevent @click="onReset">
         {{ $t('reset') }}
@@ -142,6 +156,7 @@ export default {
       customRpcUrl: '',
       customEthUrl: '',
       graphApiKey: '',
+      indexUrl: '',
       selectedRpc: 'custom',
       selectedEthRpc: 'custom',
       rpc: { name: 'custom', url: '' },
@@ -170,7 +185,14 @@ export default {
         this.hasErrorRpc.type === 'is-warning' ||
         this.checkingRpc ||
         (this.isCustomRpc && (!this.customRpcUrl || this.customRpcUrl.trim() !== this.rpc.url)) ||
-        this.hasErrorGraphApiKey.type === 'is-warning'
+        this.hasErrorGraphApiKey.type === 'is-warning' ||
+        !this.isIndexUrlValid
+      )
+    },
+    isIndexUrlValid() {
+      return (
+        !this.indexUrl.trim() ||
+        this.indexUrl.split(',').every((url) => /^https?:\/\/[^\s/]+\S*$/.test(url.trim()))
       )
     }
   },
@@ -195,6 +217,8 @@ export default {
     if (customApiKey) {
       this.graphApiKey = customApiKey
     }
+    // eslint-disable-next-line nuxt/no-globals-in-created
+    this.indexUrl = window.localStorage.getItem('indexUrl') || ''
 
     this.checkRpc(this.rpc)
     this.checkEthRpc(this.ethRpc)
@@ -204,6 +228,7 @@ export default {
     onReset() {
       this.checkingRpc = false
       this.graphApiKey = ''
+      this.indexUrl = ''
       this.hasErrorRpc = { type: '', msg: '' }
       this.hasErrorGraphApiKey = { type: '', msg: '' }
 
@@ -220,6 +245,7 @@ export default {
         this.SAVE_RPC({ ...this.ethRpc, netId: 1 })
       }
       window.localStorage.setItem('graphApiKey', this.graphApiKey)
+      window.localStorage.setItem('indexUrl', this.indexUrl.trim())
       this.$emit('close')
     },
     onCancel() {

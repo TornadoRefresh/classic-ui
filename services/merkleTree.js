@@ -156,7 +156,8 @@ class MerkleTreeService {
   }
 
   async getTree() {
-    const hasCache = supportedCaches.includes(this.netId.toString())
+    const { nativeCurrency } = networkConfig[`netId${this.netId}`]
+    const hasCache = supportedCaches.includes(this.netId.toString()) && this.currency === nativeCurrency
 
     let cachedTree = await this.getTreeFromDB()
 
@@ -183,18 +184,8 @@ class MerkleTreeService {
 }
 
 class TreesFactory {
-  instances = new Map()
-
-  getService = (payload) => {
-    const instanceName = `${payload.netId}_${payload.currency}_${payload.amount}`
-    if (this.instances.has(instanceName)) {
-      return this.instances.get(instanceName)
-    }
-
-    const instance = new MerkleTreeService(payload)
-    this.instances.set(instanceName, instance)
-    return instance
-  }
+  // Not shared: the service looks for the commitment of one note
+  getService = (payload) => new MerkleTreeService(payload)
 }
 
 export const treesInterface = new TreesFactory()

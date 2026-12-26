@@ -1,4 +1,4 @@
-import { graph } from '@/services'
+import { graph, scanLogs, fromIndex } from '@/services'
 import networkConfig from '@/networkConfig'
 
 function createMutation({ commit, rootState }, { type, payload }) {
@@ -16,6 +16,12 @@ function clearState({ dispatch }, { key }) {
 
 async function getEventsFromBlockPart({ echoContract, address, currentBlockNumber, netId }) {
   try {
+    const accounts = Number(netId) === 1 && (await fromIndex((index) => index.noteAccounts()))
+
+    if (accounts) {
+      return accounts.filter((account) => account.address === address.toLowerCase())
+    }
+
     const { events: graphEvents, lastSyncBlock } = await graph.getNoteAccounts({ address, netId })
 
     if (graphEvents.length) {
@@ -27,47 +33,21 @@ async function getEventsFromBlockPart({ echoContract, address, currentBlockNumbe
       fromBlock = lastSyncBlock
     }
 
-    const blockDifference = Math.ceil(currentBlockNumber - lastSyncBlock)
+    const logs = await scanLogs({
+      fromBlock,
+      currentBlock: currentBlockNumber,
+      blockRange: Number(netId) === 56 ? 4950 : Infinity, // the logs of one address
+      getLogs: (range) => echoContract.getEvents({ ...range, address })
+    })
 
-    let blockRange = blockDifference
-
-    if (Number(netId) === 56) {
-      blockRange = 4950
+    if (!logs.isComplete) {
+      throw new Error('Failed to load all events')
     }
 
-    let numberParts = blockDifference === 0 ? 1 : Math.ceil(blockDifference / blockRange)
-    const part = Math.ceil(blockDifference / numberParts)
-
-    let events = []
-
-    let toBlock = lastSyncBlock + part
-
-    if (toBlock >= currentBlockNumber) {
-      toBlock = 'latest'
-      numberParts = 1
-    }
-
-    for (let i = 0; i < numberParts; i++) {
-      const partOfEvents = await echoContract.getEvents({
-        fromBlock,
-        toBlock,
-        address
-      })
-      if (partOfEvents) {
-        events = events.concat(
-          partOfEvents.map((event) => ({
-            address: event.returnValues.who,
-            encryptedAccount: event.returnValues.data
-          }))
-        )
-      }
-      fromBlock = toBlock
-      toBlock += part
-    }
-
-    events = graphEvents.concat(events)
-
-    return events
+    return logs.events.map((event) => ({
+      address: event.returnValues.who,
+      encryptedAccount: event.returnValues.data
+    }))
   } catch (err) {
     console.log(`getEventsFromBlock has error: ${err.message}`)
     return false

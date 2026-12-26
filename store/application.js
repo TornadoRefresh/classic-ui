@@ -2,14 +2,14 @@
 /* eslint-disable no-console, import/order */
 import Web3 from 'web3'
 
-import networkConfig from '@/networkConfig'
-import { cachedEventsLength, eventsType, httpConfig } from '@/constants'
+import networkConfig, { blockSyncInterval } from '@/networkConfig'
+import { eventsType, httpConfig } from '@/constants'
 
 import MulticallABI from '@/abis/Multicall.json'
 import InstanceABI from '@/abis/Instance.abi.json'
 import TornadoProxyABI from '@/abis/TornadoProxy.abi.json'
 
-import { graph, treesInterface, EventsFactory } from '@/services'
+import { graph, scanLogs, fromIndex, treesInterface, EventsFactory } from '@/services'
 
 import {
   randomBN,
@@ -234,9 +234,8 @@ const actions = {
     const { currency, amount } = state.selectedStatistic
 
     const eventService = getters.eventsInterface.getService({ netId, amount, currency })
-    const graphEvents = await eventService.getEventsFromGraph({ methodName: 'getStatistic' })
 
-    let statistic = graphEvents?.events
+    let statistic = await eventService.getLatestDeposits()
 
     const latestDeposits = []
 
@@ -281,31 +280,6 @@ const actions = {
     } catch (err) {
       throw new Error(`Method updateEvents has error: ${err.message}`)
     }
-  },
-  async updateCurrentEvents({ dispatch, rootGetters }, { amount, currency, lastEvent, type, netId }) {
-    let lastBlock = lastEvent
-    const nativeCurrency = rootGetters['metamask/nativeCurrency']
-    const { deployedBlock } = networkConfig[`netId${netId}`]
-
-    if (currency === nativeCurrency && !lastEvent) {
-      lastBlock = await this.$indexedDB(netId).getFromIndex({
-        indexName: 'name',
-        storeName: 'lastEvents',
-        key: `${type}s_${netId}_${currency}_${amount}`
-      })
-    }
-
-    const params = {
-      type,
-      netId,
-      amount,
-      currency,
-      fromBlock: lastBlock ? lastBlock.blockNumber + 1 : deployedBlock
-    }
-
-    const events = await dispatch('updateEvents', params)
-
-    return events
   },
   async getLastDepositIndex({ getters }, params) {
     try {
@@ -398,27 +372,32 @@ const actions = {
       console.warn(`Method getEventsFromDb has error: ${err.message}`)
     }
   },
+  loadIndexedNotes() {
+    return fromIndex(async (index) => {
+      let notes = []
+      for (let i = 0, parts = await index.noteParts(); i < parts; i++) {
+        notes = notes.concat(await index.notes(i))
+      }
+      return notes.map((e) => ({ ...e, txHash: e.transactionHash }))
+    })
+  },
   async getEncryptedNotes({ rootState, rootGetters, dispatch, getters }) {
     try {
       const { netId } = rootState.metamask
       const rpc = rootGetters['settings/currentRpc']
       let { ENCRYPTED_NOTES_BLOCK: deployedBlock } = networkConfig[`netId${netId}`].constants
 
+      const indexedNotes = Number(netId) === 1 && (await dispatch('loadIndexedNotes'))
+
+      if (indexedNotes) {
+        return indexedNotes.filter((e) => e.blockNumber >= deployedBlock)
+      }
+
       const contractInstance = getters.tornadoProxyContract({ netId })
 
       let cachedEvents = await dispatch('getEncryptedEventsFromDb', { netId })
 
-      const networksWithCache = {
-        1: cachedEventsLength.mainnet.ENCRYPTED_NOTES,
-        56: cachedEventsLength.bsc.ENCRYPTED_NOTES
-      }
-
-      const LENGTH_CACHE = networksWithCache[Number(netId)]
-
-      if (
-        ((isEmptyArray(cachedEvents) || !cachedEvents) && networksWithCache[Number(netId)]) ||
-        cachedEvents.length < LENGTH_CACHE
-      ) {
+      if (isEmptyArray(cachedEvents) && [1, 56].includes(Number(netId))) {
         ;({ events: cachedEvents } = await dispatch('loadEncryptedEvents', { netId }))
       }
 
@@ -433,63 +412,43 @@ const actions = {
       const web3 = this.$provider.getWeb3(rpc.url)
       const currentBlockNumber = await web3.eth.getBlockNumber()
 
-      let events = []
-
       const { events: graphEvents, lastSyncBlock } = await graph.getAllEncryptedNotes({
         netId,
         fromBlock: deployedBlock
       })
 
-      if (lastSyncBlock) {
-        deployedBlock = lastSyncBlock
-      }
+      const blockRanges = { 1: blockSyncInterval, 56: 4950 }
+      const wideRange = Math.ceil((currentBlockNumber - lastSyncBlock + 1) / 10)
 
-      const blockDifference = Math.ceil(currentBlockNumber - deployedBlock)
-      const divisor = hasCache ? 2 : 10
+      const logs = await scanLogs({
+        fromBlock: lastSyncBlock,
+        currentBlock: currentBlockNumber,
+        blockRange: blockRanges[netId] || Math.max(wideRange, blockSyncInterval),
+        getLogs: (range) => contractInstance.getPastEvents('EncryptedNote', range),
+        onProgress: (progress) =>
+          dispatch(
+            'loading/updateProgress',
+            { message: 'Fetching encrypted notes', progress: Math.ceil(progress * 100) },
+            { root: true }
+          )
+      })
 
-      let blockRange = blockDifference > divisor ? blockDifference / divisor : blockDifference
+      const events = logs.events
+        .filter((i) => i.returnValues.encryptedNote)
+        .map((e) => ({
+          txHash: e.transactionHash,
+          transactionHash: e.transactionHash,
+          blockNumber: Number(e.blockNumber),
+          encryptedNote: e.returnValues.encryptedNote
+        }))
 
-      if (Number(netId) === 56) {
-        blockRange = 4950
-      }
-
-      let numberParts = blockDifference === 0 ? 1 : Math.ceil(blockDifference / blockRange)
-      const part = Math.ceil(blockDifference / numberParts)
-
-      let fromBlock = deployedBlock
-      let toBlock = deployedBlock + part
-
-      if (toBlock >= currentBlockNumber || toBlock === deployedBlock) {
-        toBlock = 'latest'
-        numberParts = 1
-      }
-
-      for (let i = 0; i < numberParts; i++) {
-        const partOfEvents = await contractInstance.getPastEvents('EncryptedNote', {
-          toBlock,
-          fromBlock
-        })
-        if (partOfEvents) {
-          events = events.concat(partOfEvents)
-        }
-        fromBlock = toBlock
-        toBlock += part
-      }
-
-      if (events && events.length) {
-        events = events
-          .filter((i) => i.returnValues.encryptedNote)
-          .map((e) => ({
-            txHash: e.transactionHash,
-            transactionHash: e.transactionHash,
-            blockNumber: Number(e.blockNumber),
-            encryptedNote: e.returnValues.encryptedNote
-          }))
-      }
-
-      const allEvents = [].concat(cachedEvents, graphEvents, events)
+      const allEvents = [].concat(cachedEvents || [], graphEvents, events)
 
       await dispatch('saveEncryptedEventsToDB', { events: allEvents, netId })
+
+      if (!logs.isComplete) {
+        throw new Error('Failed to load all encrypted notes')
+      }
 
       return allEvents
     } catch (err) {
@@ -503,10 +462,14 @@ const actions = {
       return
     }
 
-    await idb.createMultipleTransactions({
-      data: events,
-      storeName: `encrypted_events`
-    })
+    try {
+      await idb.createMultipleTransactions({
+        data: events,
+        storeName: `encrypted_events`
+      })
+    } catch (err) {
+      console.error('saveEncryptedEventsToDB has error:', err.message)
+    }
   },
   async sendDeposit({ state, rootState, getters, rootGetters, dispatch, commit }, { isEncrypted }) {
     try {
@@ -627,9 +590,29 @@ const actions = {
       throw new Error(this.app.i18n.t('invalidRoot'))
     }
   },
-  async buildTree({ dispatch }, { currency, amount, netId, commitmentHex }) {
+  async buildTree({ dispatch, getters }, { currency, amount, netId, commitmentHex }) {
     const treeInstanceName = `${netId}_${currency}_${amount}`
     const params = { netId, amount, currency }
+
+    const proof = await getters.eventsInterface.getService(params).getMerkleProof(commitmentHex)
+
+    if (proof) {
+      try {
+        // An older root is valid too, but it could tell who has loaded which data
+        const lastRoot = await getters
+          .instanceContract(params)
+          .methods.getLastRoot()
+          .call()
+
+        if (lastRoot !== proof.root) {
+          throw new Error('it is not the last root')
+        }
+
+        return { root: proof.root, tree: { indexOf: () => proof.leafIndex, path: () => proof } }
+      } catch (err) {
+        console.error('Root from event index is not used:', err.message)
+      }
+    }
 
     const treeService = treesInterface.getService({
       ...params,
@@ -808,16 +791,36 @@ const actions = {
       throw new Error(e.message)
     }
   },
-  loadAllNotesData({ dispatch, rootGetters }) {
+  async loadAllNotesData({ dispatch, commit, getters, rootGetters }) {
+    const netId = rootGetters['metamask/netId']
     const { tokens } = rootGetters['metamask/networkConfig']
 
-    for (const [currency, { instanceAddress }] of Object.entries(tokens)) {
-      for (const amount in instanceAddress) {
-        if (instanceAddress[amount]) {
-          dispatch('updateLastIndex', { currency, amount })
-        }
+    const instances = Object.entries(tokens).flatMap(([currency, { instanceAddress }]) =>
+      Object.keys(instanceAddress)
+        .filter((amount) => instanceAddress[amount])
+        .map((amount) => ({ currency, amount }))
+    )
+
+    const params = instances.map((instance) => {
+      const contractInstance = getters.instanceContract({ ...instance, netId })
+      return { target: contractInstance._address, callData: contractInstance.methods.nextIndex().encodeABI() }
+    })
+
+    const result = await dispatch('aggregateMulticall', { params })
+
+    instances.forEach(({ currency, amount }, i) => {
+      if (result) {
+        const nextDepositIndex = toBN(result[i]).toString()
+        commit('SAVE_LAST_INDEX', {
+          amount,
+          currency,
+          nextDepositIndex,
+          anonymitySet: toBN(nextDepositIndex)
+        })
+      } else {
+        dispatch('updateLastIndex', { currency, amount })
       }
-    }
+    })
   },
   async updateLastIndex({ dispatch, commit, rootState }, { currency, amount }) {
     const netId = rootState.metamask.netId

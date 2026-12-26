@@ -23,12 +23,17 @@ export const GET_WITHDRAWALS = `
         blockNumber
         transactionHash
       }
+    _meta {
+      block {
+        number
+      }
+    }
   }
 `
 
 export const GET_REGISTERED = `
   query getDeposits($first: Int, $fromBlock: Int) {
-      relayers(first: $first, where: {
+      relayers(first: $first, orderBy: blockRegistration, orderDirection: asc, where: {
         blockRegistration_gte: $fromBlock
       }) {
        address
@@ -52,6 +57,11 @@ export const GET_DEPOSITS = `
       blockNumber
       transactionHash
     }
+    _meta {
+      block {
+        number
+      }
+    }
   }
 `
 
@@ -62,6 +72,11 @@ export const GET_NOTE_ACCOUNTS = `
       index
       address
       encryptedAccount
+    }
+    _meta {
+      block {
+        number
+      }
     }
   }
 `
@@ -74,6 +89,11 @@ export const GET_ENCRYPTED_NOTES = `
       blockNumber
       encryptedNote
       transactionHash
+    }
+    _meta {
+      block {
+        number
+      }
     }
   }
 `
@@ -136,16 +156,6 @@ export const GET_VOTED = `
       from
       input
       timestamp
-    }
-  }
-`
-
-export const _META = `
-  query getMeta {
-    _meta {
-      block {
-        number
-      }
     }
   }
 `

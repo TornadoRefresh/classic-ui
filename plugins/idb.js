@@ -18,7 +18,7 @@ class IndexedDB {
         stores.forEach(({ name, keyPath, indexes }) => {
           const store = db.createObjectStore(name, {
             keyPath,
-            autoIncrement: true
+            autoIncrement: !Array.isArray(keyPath) // not allowed for a compound key
           })
 
           if (Array.isArray(indexes)) {
@@ -39,7 +39,12 @@ class IndexedDB {
         return
       }
 
-      this.db = await openDB(this.dbName, 34, this.options) // version (optional): Schema version, or undefined to open the current version.
+      this.db = await new Promise((resolve, reject) => {
+        // A tab with the previous version prevents the upgrade: work without the database instead of waiting for it
+        const blocked = () => reject(new Error(INDEX_DB_ERROR))
+        openDB(this.dbName, 35, { ...this.options, blocked }).then(resolve, reject)
+        setTimeout(blocked, 2000) // the browser reports only the first waiting request as blocked
+      }) // version (optional): Schema version, or undefined to open the current version.
       this.onEventHandler()
 
       this.dbExists = true
@@ -216,6 +221,8 @@ class IndexedDB {
           tx.store.put({ ...item, ...index })
         }
       })
+
+      return tx.done
     } catch (err) {
       throw new Error(`Method createMultipleTransactions has error: ${err.message}`)
     }
@@ -227,10 +234,10 @@ export default async (ctx, inject) => {
 
   const DEPOSIT_INDEXES = [
     { name: 'transactionHash', unique: false },
-    { name: 'commitment', unique: true }
+    { name: 'commitment', unique: false }
   ]
   const WITHDRAWAL_INDEXES = [
-    { name: 'nullifierHash', unique: true } // keys on which the index is created
+    { name: 'nullifierHash', unique: false } // keys on which the index is created
   ]
   const LAST_EVENT_INDEXES = [{ name: 'name', unique: false }]
 
@@ -277,7 +284,7 @@ export default async (ctx, inject) => {
           },
           {
             name: `withdrawals_${netId}_${token}_${amount}`,
-            keyPath: 'blockNumber',
+            keyPath: ['blockNumber', 'nullifierHash'], // a block can have several withdrawals
             indexes: WITHDRAWAL_INDEXES
           },
           {

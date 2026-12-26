@@ -139,8 +139,8 @@ export const actions = {
 
     await Promise.all(
       [].concat(
-        Object.values(instances).map((instance) => instance.service.updateEvents(eventsType.DEPOSIT)),
-        Object.values(instances).map((instance) => instance.service.updateEvents(eventsType.WITHDRAWAL))
+        Object.values(instances).map((instance) => instance.service.preload(eventsType.DEPOSIT)),
+        Object.values(instances).map((instance) => instance.service.preload(eventsType.WITHDRAWAL))
       )
     )
 

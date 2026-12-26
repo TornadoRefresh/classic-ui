@@ -1,7 +1,6 @@
 import { ApolloClient, InMemoryCache, gql } from '@apollo/client/core'
 
 import {
-  _META,
   GET_DEPOSITS,
   GET_STATISTIC,
   GET_REGISTERED,
@@ -69,7 +68,7 @@ const CHAIN_GRAPH_URLS = {
 const defaultOptions = {
   query: {
     fetchPolicy: 'no-cache',
-    errorPolicy: 'all'
+    errorPolicy: 'none'
   }
 }
 
@@ -110,16 +109,7 @@ async function getStatistic({ currency, amount, netId }) {
       }
     })
 
-    if (!data) {
-      return {
-        lastSyncBlock: '',
-        events: []
-      }
-    }
-
     const { deposits } = data
-
-    const lastSyncBlock = await getMeta({ netId })
 
     const events = deposits
       .map((e) => ({
@@ -129,125 +119,61 @@ async function getStatistic({ currency, amount, netId }) {
       }))
       .reverse()
 
-    const [lastEvent] = events.slice(-1)
-
-    return {
-      lastSyncBlock: lastEvent?.blockNumber >= lastSyncBlock ? lastEvent.blockNumber + 1 : lastSyncBlock,
-      events
-    }
+    return { events }
   } catch {
-    return {
-      lastSyncBlock: '',
-      events: []
-    }
+    return { events: [] }
   }
 }
 
 async function getAllRegisters(fromBlock) {
   try {
-    const relayers = await getRegisters(fromBlock)
-
-    if (!relayers) {
-      return { lastSyncBlock: '', events: [] }
-    }
-
-    const lastSyncBlock = await getRegisteredMeta()
-
-    return { lastSyncBlock, events: relayers }
+    return { events: await getRegisters(fromBlock) }
   } catch {
-    return { lastSyncBlock: '', events: [] }
+    return { events: [] }
   }
 }
-async function getAllDeposits({ currency, amount, fromBlock, netId }) {
+
+// Loads all pages. The events are complete up to the block before lastSyncBlock, also if a page can't be loaded
+async function getAllPages(getPage, { fromBlock, ...params }) {
+  let events = []
+
   try {
-    let deposits = []
-
     while (true) {
-      let result = await getDeposits({ currency, amount, fromBlock, netId })
+      const { items, lastBlock } = await getPage({ ...params, fromBlock })
 
-      if (isEmptyArray(result)) {
+      if (items.length < first) {
+        return { events: events.concat(items), lastSyncBlock: Math.max(fromBlock, lastBlock + 1) }
+      }
+
+      // The last block of a full page may continue on the next page
+      const nextBlock = Number(items[items.length - 1].blockNumber)
+
+      if (nextBlock <= fromBlock) {
         break
       }
 
-      if (result.length < first) {
-        deposits = deposits.concat(result)
-        break
-      }
-
-      const [lastEvent] = result.slice(-1)
-
-      result = result.filter((e) => e.blockNumber !== lastEvent.blockNumber)
-      fromBlock = Number(lastEvent.blockNumber)
-
-      deposits = deposits.concat(result)
+      events = events.concat(items.filter((e) => Number(e.blockNumber) !== nextBlock))
+      fromBlock = nextBlock
     }
+  } catch (err) {
+    console.error('Graph query has error:', err.message)
+  }
 
-    if (!deposits) {
-      return {
-        lastSyncBlock: '',
-        events: []
-      }
-    }
+  return { events, lastSyncBlock: fromBlock }
+}
 
-    const lastSyncBlock = await getMeta({ netId })
+async function getAllDeposits(params) {
+  const { events, lastSyncBlock } = await getAllPages(getDeposits, params)
 
-    const data = deposits.map((e) => ({
+  return {
+    events: events.map((e) => ({
       timestamp: e.timestamp,
       commitment: e.commitment,
       leafIndex: Number(e.index),
       blockNumber: Number(e.blockNumber),
       transactionHash: e.transactionHash
-    }))
-
-    const [lastEvent] = data.slice(-1)
-
-    return {
-      events: data,
-      lastSyncBlock: lastEvent?.blockNumber >= lastSyncBlock ? lastEvent.blockNumber + 1 : lastSyncBlock
-    }
-  } catch {
-    return {
-      lastSyncBlock: '',
-      events: []
-    }
-  }
-}
-
-async function getMeta({ netId }) {
-  try {
-    const { data } = await client.query({
-      context: {
-        chainId: netId
-      },
-      query: gql(_META)
-    })
-
-    if (!data) {
-      return undefined
-    }
-
-    return data._meta.block.number
-  } catch {
-    return undefined
-  }
-}
-
-async function getRegisteredMeta() {
-  try {
-    const { data } = await registryClient.query({
-      context: {
-        chainId: 1
-      },
-      query: gql(_META)
-    })
-
-    if (!data) {
-      return undefined
-    }
-
-    return data._meta.block.number
-  } catch {
-    return undefined
+    })),
+    lastSyncBlock
   }
 }
 
@@ -276,66 +202,22 @@ async function getDeposits({ currency, amount, fromBlock, netId }) {
     variables: { currency, amount: String(amount), first, fromBlock }
   })
 
-  if (!data) {
-    return []
-  }
-
-  return data.deposits
+  return { items: data.deposits, lastBlock: data._meta.block.number }
 }
 
-async function getAllWithdrawals({ currency, amount, fromBlock, netId }) {
-  try {
-    let withdrawals = []
+async function getAllWithdrawals(params) {
+  const { events, lastSyncBlock } = await getAllPages(getWithdrawals, params)
 
-    while (true) {
-      let result = await getWithdrawals({ currency, amount, fromBlock, netId })
-
-      if (isEmptyArray(result)) {
-        break
-      }
-
-      if (result.length < first) {
-        withdrawals = withdrawals.concat(result)
-        break
-      }
-
-      const [lastEvent] = result.slice(-1)
-
-      result = result.filter((e) => e.blockNumber !== lastEvent.blockNumber)
-      fromBlock = Number(lastEvent.blockNumber)
-
-      withdrawals = withdrawals.concat(result)
-    }
-
-    if (!withdrawals) {
-      return {
-        lastSyncBlock: '',
-        events: []
-      }
-    }
-
-    const lastSyncBlock = await getMeta({ netId })
-
-    const data = withdrawals.map((e) => ({
+  return {
+    events: events.map((e) => ({
       to: e.to,
       fee: e.fee,
       timestamp: e.timestamp,
       nullifierHash: e.nullifier,
       blockNumber: Number(e.blockNumber),
       transactionHash: e.transactionHash
-    }))
-
-    const [lastEvent] = data.slice(-1)
-
-    return {
-      events: data,
-      lastSyncBlock: lastEvent?.blockNumber >= lastSyncBlock ? lastEvent.blockNumber + 1 : lastSyncBlock
-    }
-  } catch {
-    return {
-      lastSyncBlock: '',
-      events: []
-    }
+    })),
+    lastSyncBlock
   }
 }
 
@@ -348,11 +230,7 @@ async function getWithdrawals({ currency, amount, fromBlock, netId }) {
     variables: { currency, amount: String(amount), fromBlock, first }
   })
 
-  if (!data) {
-    return []
-  }
-
-  return data.withdrawals
+  return { items: data.withdrawals, lastBlock: data._meta.block.number }
 }
 
 async function getNoteAccounts({ address, netId }) {
@@ -365,17 +243,8 @@ async function getNoteAccounts({ address, netId }) {
       variables: { address }
     })
 
-    if (!data) {
-      return {
-        lastSyncBlock: '',
-        events: []
-      }
-    }
-
-    const lastSyncBlock = await getMeta({ netId })
-
     return {
-      lastSyncBlock,
+      lastSyncBlock: data._meta.block.number,
       events: data.noteAccounts
     }
   } catch {
@@ -386,61 +255,17 @@ async function getNoteAccounts({ address, netId }) {
   }
 }
 
-async function getAllEncryptedNotes({ fromBlock, netId }) {
-  try {
-    let encryptedNotes = []
+async function getAllEncryptedNotes(params) {
+  const { events, lastSyncBlock } = await getAllPages(getEncryptedNotes, params)
 
-    while (true) {
-      let result = await getEncryptedNotes({ fromBlock, netId })
-
-      if (isEmptyArray(result)) {
-        break
-      }
-
-      if (result.length < first) {
-        encryptedNotes = encryptedNotes.concat(result)
-        break
-      }
-
-      const [lastEvent] = result.slice(-1)
-
-      result = result.filter((e) => e.blockNumber !== lastEvent.blockNumber)
-      fromBlock = Number(lastEvent.blockNumber)
-
-      encryptedNotes = encryptedNotes.concat(result)
-
-      if (isEmptyArray(result)) {
-        break
-      }
-    }
-
-    if (!encryptedNotes) {
-      return {
-        lastSyncBlock: '',
-        events: []
-      }
-    }
-
-    const lastSyncBlock = await getMeta({ netId })
-
-    const data = encryptedNotes.map((e) => ({
+  return {
+    events: events.map((e) => ({
       txHash: e.transactionHash,
       encryptedNote: e.encryptedNote,
       transactionHash: e.transactionHash,
       blockNumber: Number(e.blockNumber)
-    }))
-
-    const [lastEvent] = data.slice(-1)
-
-    return {
-      events: data,
-      lastSyncBlock: lastEvent?.blockNumber >= lastSyncBlock ? lastEvent.blockNumber + 1 : lastSyncBlock
-    }
-  } catch {
-    return {
-      lastSyncBlock: '',
-      events: []
-    }
+    })),
+    lastSyncBlock
   }
 }
 
@@ -453,27 +278,7 @@ async function getEncryptedNotes({ fromBlock, netId }) {
     variables: { fromBlock, first }
   })
 
-  if (!data) {
-    return []
-  }
-
-  return data.encryptedNotes
-}
-
-async function getGovernanceMeta() {
-  try {
-    const { data } = await governanceClient.query({
-      query: gql(_META)
-    })
-
-    if (!data) {
-      return undefined
-    }
-
-    return data._meta.block.number
-  } catch {
-    return undefined
-  }
+  return { items: data.encryptedNotes, lastBlock: data._meta.block.number }
 }
 
 async function queryProposals({ first, skip }) {
@@ -615,7 +420,6 @@ export default {
   getAllRegisters,
   getAllWithdrawals,
   getAllEncryptedNotes,
-  getGovernanceMeta,
   getProposalCreateds,
   getProposalVotes,
   getDelegators

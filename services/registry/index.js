@@ -3,7 +3,7 @@ import { BigNumber as BN } from 'bignumber.js'
 import { toChecksumAddress, isAddress } from 'web3-utils'
 
 // Reuse the unified graph service
-import { graph } from '@/services'
+import { graph, fromIndex } from '@/services'
 import networkConfig from '@/networkConfig'
 import { REGISTRY_DEPLOYED_BLOCK } from '@/constants'
 import { sleep } from '@/utils'
@@ -120,7 +120,10 @@ class RelayerRegister {
     // Historical data: rely on the unified GraphQL service
     let historical = []
     try {
-      const { events } = await graph.getAllRegisters(REGISTRY_DEPLOYED_BLOCK[1])
+      const indexed = await fromIndex((index) => index.relayers())
+      const events = indexed
+        ? indexed.map((el) => ({ ...el, address: el.relayerAddress }))
+        : (await graph.getAllRegisters(REGISTRY_DEPLOYED_BLOCK[1])).events
       historical = (events || []).map((el) => ({
         ensName: el.ensName,
         relayerAddress: isAddress(el.address) ? toChecksumAddress(el.address) : el.address
