@@ -115,7 +115,7 @@
         <b-input
           v-model="indexUrl"
           type="text"
-          placeholder="https://tornado-index.tornadorefresh.workers.dev"
+          placeholder="Off, events are loaded without the index"
           data-test="index_url"
           :custom-class="isIndexUrlValid ? '' : 'is-warning'"
           :use-html5-validation="false"
@@ -139,6 +139,7 @@ import { mapGetters, mapMutations } from 'vuex'
 
 import { debounce } from '@/utils'
 import networkConfig from '@/networkConfig'
+import { INDEX_URL } from '@/constants'
 
 export default {
   props: {
@@ -218,7 +219,7 @@ export default {
       this.graphApiKey = customApiKey
     }
     // eslint-disable-next-line nuxt/no-globals-in-created
-    this.indexUrl = window.localStorage.getItem('indexUrl') || ''
+    this.indexUrl = window.localStorage.getItem('indexUrl') ?? INDEX_URL
 
     this.checkRpc(this.rpc)
     this.checkEthRpc(this.ethRpc)
@@ -228,7 +229,9 @@ export default {
     onReset() {
       this.checkingRpc = false
       this.graphApiKey = ''
-      this.indexUrl = ''
+      if (this.isEthereumNetwork) {
+        this.indexUrl = INDEX_URL
+      }
       this.hasErrorRpc = { type: '', msg: '' }
       this.hasErrorGraphApiKey = { type: '', msg: '' }
 
@@ -245,7 +248,11 @@ export default {
         this.SAVE_RPC({ ...this.ethRpc, netId: 1 })
       }
       window.localStorage.setItem('graphApiKey', this.graphApiKey)
-      window.localStorage.setItem('indexUrl', this.indexUrl.trim())
+      if (this.indexUrl.trim() === INDEX_URL) {
+        window.localStorage.removeItem('indexUrl') // follows the default
+      } else {
+        window.localStorage.setItem('indexUrl', this.indexUrl.trim())
+      }
       this.$emit('close')
     },
     onCancel() {

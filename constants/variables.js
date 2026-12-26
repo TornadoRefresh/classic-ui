@@ -26,6 +26,9 @@ export const eventsType = {
 
 export const CONTRACT_INSTANCES = ['0.1', '1', '10', '100', '1000']
 
+// Used unless another URL, or none, is saved in the settings
+export const INDEX_URL = 'https://tornado-index.tornadorefresh.workers.dev'
+
 // Only event index data signed by this key is accepted
 export const INDEX_PUBLIC_KEY = '888e7ca62d4649b49fcc4554ecefbd3c370b243f8cb10fb9abc75a5868abcccd'
 

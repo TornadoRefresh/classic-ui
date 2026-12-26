@@ -1,7 +1,7 @@
 import Web3 from 'web3'
 
 import { openIndex } from '@/lib/tornado-index'
-import { httpConfig, INDEX_PUBLIC_KEY } from '@/constants'
+import { httpConfig, INDEX_PUBLIC_KEY, INDEX_URL } from '@/constants'
 
 const SYNC_LIFETIME = 10 * 1000 // reads within this time share one update from RPC
 const IDLE_LIMIT = 60 * 1000 // the index is given up if nothing arrives for this long
@@ -58,12 +58,12 @@ function sync(state) {
 }
 
 /**
- * Reads from the index of Ethereum Mainnet events, if its URL is set in the settings. It always loads the data of all pools,
+ * Reads from the index of Ethereum Mainnet events, unless its URL was removed in the settings. It always loads the data of all pools,
  * so neither its host nor RPC learn which pool or note is used.
- * Returns undefined if the index is not set or can't be used, then the data must be loaded without it
+ * Returns undefined if the index is turned off or can't be used, then the data must be loaded without it
  */
 export async function fromIndex(read, { isSynced = false } = {}) {
-  const url = window.localStorage.getItem('indexUrl')
+  const url = window.localStorage.getItem('indexUrl') ?? INDEX_URL
   if (!url) {
     return undefined
   }
