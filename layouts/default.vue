@@ -167,7 +167,7 @@ export default {
       } catch (e) {
         console.error(e)
         this.$buefy.snackbar.open({
-          message: this.$t('rpcSelectError'),
+          message: e.message,
           type: 'is-danger',
           duration: 10000,
           indefinite: true,

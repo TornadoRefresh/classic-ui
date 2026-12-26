@@ -33,25 +33,13 @@ export default {
         name: 'Mevblocker FullPrivacy',
         url: 'https://rpc.mevblocker.io/fullprivacy'
       },
-      torndaoRPC: {
-        name: 'Torndao RPC',
-        url: 'https://torndao.com/ethrpc'
+      blockPi: {
+        name: 'BlockPI',
+        url: 'https://ethereum.public.blockpi.network/v1/rpc/public'
       },
-      sentioRPC: {
-        name: 'SentioRPC',
-        url: 'https://rpc.sentio.xyz/mainnet'
-      },
-      lavaRPC: {
-        name: 'LavaRPC',
-        url: 'https://eth1.lava.build'
-      },
-      blastRPC: {
-        name: 'BlastRPC',
-        url: 'https://eth-mainnet.public.blastapi.io'
-      },
-      xrpc: {
-        name: 'Xrpc',
-        url: 'https://0xrpc.io/eth'
+      nowNodes: {
+        name: 'NOWNodes',
+        url: 'https://public-eth.nownodes.io'
       }
     },
     multicall: '0xeefba1e63905ef1d7acba5a8513c70307c1ce441',

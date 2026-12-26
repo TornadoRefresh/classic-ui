@@ -51,17 +51,22 @@ export const actions = {
   },
   async checkCurrentRpc({ dispatch, getters, rootGetters }) {
     const netId = rootGetters['metamask/netId']
+    await dispatch('preselectRpc', { netId })
     if (netId !== 1) {
       await dispatch('preselectRpc', { netId: 1, isEthRpc: true })
     }
-    await dispatch('preselectRpc', { netId })
   },
   async preselectRpc({ getters, commit, dispatch }, { netId, isEthRpc = false }) {
     const savedRpc = getters.getRpc(netId)
-    const { isValid } = await dispatch('checkRpc', { ...savedRpc, netId, isEthRpc })
+    const { isValid, error } = await dispatch('checkRpc', { ...savedRpc, netId, isEthRpc })
 
     if (isValid) {
       return
+    }
+
+    // never replace the user's own RPC with a public one
+    if (savedRpc.name === 'custom') {
+      throw new Error(`${this.app.i18n.t('customRpc')} RPC: ${error}`)
     }
 
     const { rpcUrls } = networkConfig[`netId${netId}`]

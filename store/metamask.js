@@ -357,8 +357,11 @@ const actions = {
         commit('SET_NET_ID', netId)
         await dispatch('application/setNativeCurrency', { netId }, { root: true })
 
-        // TODO what if all rpc failed
-        await dispatch('settings/checkCurrentRpc', {}, { root: true })
+        try {
+          await dispatch('settings/checkCurrentRpc', {}, { root: true })
+        } catch ({ message }) {
+          Snackbar.open({ message, type: 'is-danger', position: 'is-top', indefinite: true })
+        }
 
         dispatch('application/updateSelectEvents', {}, { root: true })
 

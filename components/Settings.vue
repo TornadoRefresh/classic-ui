@@ -169,7 +169,7 @@ export default {
       return (
         this.hasErrorRpc.type === 'is-warning' ||
         this.checkingRpc ||
-        (this.isCustomRpc && !this.customRpcUrl) ||
+        (this.isCustomRpc && (!this.customRpcUrl || this.customRpcUrl.trim() !== this.rpc.url)) ||
         this.hasErrorGraphApiKey.type === 'is-warning'
       )
     }
