@@ -36,7 +36,13 @@
         </template>
       </div>
       <div class="column column-buttons">
-        <b-button type="is-primary" size="is-small" icon-left="copy" disabled>
+        <b-button
+          v-clipboard:copy="job.note"
+          type="is-primary"
+          size="is-small"
+          icon-left="copy"
+          :disabled="job.status !== 'UNKNOWN'"
+        >
           {{ $t('note') }}
         </b-button>
         <b-button
@@ -70,7 +76,7 @@ export default {
     ...mapGetters('metamask', ['netId']),
     ...mapGetters('token', ['getSymbol']),
     isFailed() {
-      return this.job.status === 'FAILED'
+      return this.job.status === 'FAILED' || this.job.status === 'UNKNOWN'
     },
     status() {
       switch (this.job.status) {
@@ -84,6 +90,8 @@ export default {
           return this.$t('confirmed')
         case 'FAILED':
           return this.$t('failed')
+        case 'UNKNOWN':
+          return this.$t('unknown')
         case 'QUEUED':
           return this.$t('queued')
         default:

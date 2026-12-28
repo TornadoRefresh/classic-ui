@@ -22,12 +22,15 @@ import {
   buffPedersenHash
 } from '@/utils'
 
+import { withPurchaseMargin } from './fees'
 import { buildGroth16, download, getTornadoKeys } from './snark'
 
 let groth16
 
 const websnarkUtils = require('@tornado/websnark/src/utils')
 const { toWei, numberToHex, toBN, isAddress } = require('web3-utils')
+
+const MAX_ETH_PURCHASE = toBN(toWei('0.1')) // relayers don't pay out more
 
 const getStatisticStore = (acc, { tokens }) => {
   Object.entries(tokens).forEach(([currency, { instanceAddress }]) => {
@@ -168,19 +171,11 @@ const getters = {
     return ethToReceive.mul(toBN(10 ** decimals)).div(toBN(price))
   },
   isNotEnoughTokens: (state, getters, rootState, rootGetters) => {
-    const { amount, currency } = rootState.application.selectedStatistic
+    const { amount } = rootState.application.selectedStatistic
     let total = toBN(rootGetters['token/fromDecimals'](amount.toString()))
 
     if (state.withdrawType === 'relayer') {
-      const relayerFee = rootState.fees.withdrawalFeeViaRelayer
-      const nativeCurrency = rootGetters['metamask/nativeCurrency']
-
-      if (currency === nativeCurrency) {
-        total = total.sub(relayerFee)
-      } else {
-        const ethToReceiveInToken = getters.ethToReceiveInToken
-        total = total.sub(relayerFee).sub(ethToReceiveInToken)
-      }
+      total = total.sub(rootState.fees.withdrawalFeeViaRelayer) // includes the ETH purchase
     }
 
     return total.isNeg()
@@ -190,10 +185,14 @@ const getters = {
     const { decimals } = rootGetters['metamask/networkConfig'].tokens[currency]
     const total = toBN(rootGetters['token/fromDecimals'](amount.toString()))
     const price = rootState.price.prices[currency]
-    return total
+    const max = total
       .sub(rootState.fees.withdrawalFeeViaRelayer)
+      .add(withPurchaseMargin(getters.ethToReceiveInToken)) // the fee includes the current ETH purchase
       .mul(toBN(price))
       .div(toBN(10 ** decimals))
+      .mul(toBN(100))
+      .div(withPurchaseMargin(100))
+    return max.gt(MAX_ETH_PURCHASE) ? MAX_ETH_PURCHASE : max
   },
   selectedCurrency: (state, getters, rootState, rootGetters) => {
     const tokens = rootGetters['metamask/networkConfig'].tokens
@@ -552,7 +551,6 @@ const actions = {
         commitmentHex,
         currency
       }
-      console.log('tx', tx)
 
       if (isEncrypted) {
         tx.note = params[2]
@@ -560,10 +558,14 @@ const actions = {
         tx.backupAccount = isAddress(accounts.backup) ? accounts.backup : ''
       }
 
-      commit('txHashKeeper/SAVE_TX_HASH', tx, { root: true })
+      try {
+        commit('txHashKeeper/SAVE_TX_HASH', tx, { root: true })
+      } catch (err) {
+        console.error('SAVE_TX_HASH', err.message) // the deposit is already sent
+      }
     } catch (e) {
       console.error('sendDeposit', e)
-      return false
+      throw e
     }
   },
   async checkSpentEventFromNullifier({ getters, dispatch }, parsedNote) {
@@ -649,7 +651,6 @@ const actions = {
     { root, note, tree, recipient, leafIndex }
   ) {
     const { pathElements, pathIndices } = tree.path(leafIndex)
-    console.log('pathElements, pathIndices', pathElements, pathIndices)
 
     const nativeCurrency = rootGetters['metamask/nativeCurrency']
     const withdrawType = state.withdrawType
@@ -680,7 +681,7 @@ const actions = {
         groth16 = await buildGroth16()
       }
 
-      console.log('Start generating SNARK proof', input)
+      console.log('Start generating SNARK proof')
       console.time('SNARK proof time')
       const proofData = await websnarkUtils.genWitnessAndProve(groth16, input, circuit, provingKey)
       const { proof } = websnarkUtils.toSolidityInput(proofData)
@@ -699,6 +700,15 @@ const actions = {
 
     // Don't need to calculate or estimate relayer fee, so, return proof immediately
     if (withdrawType !== 'relayer') return calculateSnarkProof()
+
+    if (Number(note.netId) === 1) {
+      // The relayer, the ETH purchase or the gas price could have changed since the last quote
+      await dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true })
+      if (getters.isNotEnoughTokens) {
+        throw new Error(this.app.i18n.t('notEnoughTokens'))
+      }
+      if (note.currency !== nativeCurrency) refund = BigInt(state.ethToReceive.toString())
+    }
 
     relayer = BigInt(rootState.relayer.selectedRelayer.address)
     fee = BigInt(rootState.fees.withdrawalFeeViaRelayer)
@@ -720,14 +730,17 @@ const actions = {
     // Recalculate proof with actual fee and refund
     return calculateSnarkProof()
   },
-  async prepareWithdraw({ dispatch, commit }, { note, recipient }) {
+  async prepareWithdraw({ getters, dispatch, commit }, { note, recipient }) {
     commit('REMOVE_PROOF', { note })
     try {
       const parsedNote = parseNote(note)
 
       const { tree, root } = await dispatch('buildTree', parsedNote)
 
-      const isSpent = await dispatch('checkSpentEventFromNullifier', parsedNote)
+      const isSpent = await getters
+        .instanceContract(parsedNote)
+        .methods.isSpent(parsedNote.nullifierHex)
+        .call()
 
       if (isSpent) {
         throw new Error(this.app.i18n.t('noteHasBeenSpent'))
@@ -838,20 +851,19 @@ const actions = {
     })
   },
   async loadEvent({ getters, rootGetters }, { note, type, eventName, eventToFind }) {
-    try {
-      const eventService = getters.eventsInterface.getService(note)
+    const eventService = getters.eventsInterface.getService(note)
 
-      const foundEvent = await eventService.findEvent({ eventName, eventToFind, type })
+    const foundEvent = await eventService.findEvent({ eventName, eventToFind, type, isStrict: true })
 
-      return foundEvent
-    } catch (err) {
-      console.error(`Method loadEvent has error: ${err.message}`)
-    }
+    return foundEvent
   },
   async loadDepositEvent({ state, dispatch }, { withdrawNote }) {
-    try {
-      const note = parseNote(withdrawNote)
+    const note = parseNote(withdrawNote)
+    if (!networkConfig[`netId${note.netId}`]?.tokens[note.currency]?.instanceAddress[note.amount]) {
+      return
+    }
 
+    try {
       const lastEvent = await dispatch('loadEvent', {
         note,
         eventName: 'commitment',
@@ -877,6 +889,7 @@ const actions = {
       }
     } catch (err) {
       console.error(`Method loadDepositEvent has error: ${err.message}`)
+      throw new Error(this.app.i18n.t('depositsAreNotLoaded'))
     }
   },
   async loadWithdrawalEvent({ dispatch }, { withdrawNote }) {
@@ -927,7 +940,8 @@ const actions = {
     }
   },
   async setDefaultEthToReceive({ commit, rootGetters }, { currency }) {
-    const ethToReceive = await rootGetters['fees/oracle'].calculateRefundInETH(currency.toLowerCase())
+    const refund = await rootGetters['fees/oracle'].calculateRefundInETH(currency.toLowerCase())
+    const ethToReceive = MAX_ETH_PURCHASE.lt(toBN(refund)) ? MAX_ETH_PURCHASE.toString() : refund
     commit('SAVE_ETH_TO_RECEIVE', { ethToReceive })
     commit('SAVE_DEFAULT_ETH_TO_RECEIVE', { ethToReceive })
   },

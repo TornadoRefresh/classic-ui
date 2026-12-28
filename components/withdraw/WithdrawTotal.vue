@@ -14,7 +14,7 @@
       <div v-if="withdrawType === 'relayer'" class="withdraw-data-item">
         {{ $t('gasPrice') }}
 
-        <span>{{ gasPriceInGwei }} Gwei</span>
+        <span>{{ withdrawalGasPriceInGwei }} Gwei</span>
       </div>
       <div v-if="withdrawType === 'relayer'" class="withdraw-data-item">
         {{ $t('networkFee') }}
@@ -52,6 +52,7 @@
 <script>
 import { mapState, mapGetters } from 'vuex'
 import { decimalPlaces } from '@/utils'
+import { withPurchaseMargin } from '@/store/fees'
 const { fromWei, toBN } = require('web3-utils')
 
 export default {
@@ -80,7 +81,7 @@ export default {
     ...mapGetters('metamask', {
       networkCurrency: 'currency'
     }),
-    ...mapGetters('fees', ['gasPriceInGwei']),
+    ...mapGetters('fees', ['withdrawalGasPriceInGwei']),
     ...mapGetters('token', ['toDecimals', 'fromDecimals']),
     ...mapGetters('price', ['tokenRate']),
     poolFee() {
@@ -130,7 +131,7 @@ export default {
       const { currency } = this.selectedStatistic
       const { decimals } = this.networkConfig.tokens[currency]
       const price = this.tokenRate
-      return toBN(this.ethToReceive)
+      return withPurchaseMargin(this.ethToReceive)
         .mul(toBN(10 ** decimals))
         .div(toBN(price))
     },

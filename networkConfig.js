@@ -33,10 +33,6 @@ export default {
         name: 'Mevblocker FullPrivacy',
         url: 'https://rpc.mevblocker.io/fullprivacy'
       },
-      blockPi: {
-        name: 'BlockPI',
-        url: 'https://ethereum.public.blockpi.network/v1/rpc/public'
-      },
       nowNodes: {
         name: 'NOWNodes',
         url: 'https://public-eth.nownodes.io'
@@ -348,10 +344,6 @@ export default {
     echoContractAccount: '0xa75BF2815618872f155b7C4B0C81bF990f5245E4',
     ovmGasPriceOracleContract: '0x420000000000000000000000000000000000000F',
     rpcUrls: {
-      blockpiRPC: {
-        name: 'blockpiRPC',
-        url: 'https://optimism.blockpi.network/v1/rpc/public'
-      },
       publicRpc: {
         name: 'publicRPC',
         url: 'https://optimism-rpc.publicnode.com'
@@ -418,10 +410,6 @@ export default {
       publicRpc: {
         name: 'publicRpc',
         url: 'https://arbitrum-one-rpc.publicnode.com'
-      },
-      blockpiRpc: {
-        name: 'blockpiRpc',
-        url: 'https://arbitrum.blockpi.network/v1/rpc/public'
       }
     },
     tokens: {

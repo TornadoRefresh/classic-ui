@@ -5,10 +5,14 @@ import namehash from 'eth-ens-namehash'
 
 import { httpConfig } from '@/constants'
 import { schema, relayerRegisterService } from '@/services'
-import { createChainIdState, parseNote, parseSemanticVersion } from '@/utils'
+import { createChainIdState, getErrorReason, parseNote, parseSemanticVersion, sleep } from '@/utils'
 
 import ENSABI from '@/abis/ENS.abi.json'
 import networkConfig from '@/networkConfig'
+
+const JOB_TIMEOUT = 15 * 60 * 1000 // how long one page watches a withdrawal
+const JOB_LIFETIME = 24 * 60 * 60 // seconds, an unknown result is checked again when the UI is opened within this time
+const MAX_FAILED_REQUESTS = 5 // in a row, then the relayer counts as lost
 
 const getAxios = () => {
   return import('axios')
@@ -61,6 +65,9 @@ const initialJobsState = createChainIdState({
   tornado: {}
 })
 
+// Number of the latest relayer pick, an older one must not replace its result
+let lastPick = 0
+
 export const state = () => {
   return {
     prices: {
@@ -78,8 +85,7 @@ export const state = () => {
     },
     isLoadingRelayers: false,
     validRelayers: [],
-    jobs: initialJobsState,
-    jobWatchers: {}
+    jobs: initialJobsState
   }
 }
 
@@ -107,7 +113,8 @@ export const getters = {
             txHash,
             confirmations,
             status,
-            failedReason
+            failedReason,
+            note
           }
         ]) => {
           return {
@@ -121,7 +128,8 @@ export const getters = {
             txHash,
             confirmations,
             status,
-            failedReason
+            failedReason,
+            note
           }
         }
       )
@@ -180,14 +188,6 @@ export const mutations = {
   DELETE_JOB(state, { id, netId, type }) {
     this._vm.$delete(state.jobs[`netId${netId}`][type], id)
   },
-  ADD_JOB_WATCHER(state, { id, timerId }) {
-    this._vm.$set(state.jobWatchers, id, {
-      timerId
-    })
-  },
-  DELETE_JOB_WATCHER(state, { id }) {
-    this._vm.$delete(state.jobWatchers, id)
-  },
   SET_IS_LOADING_RELAYERS(state, isLoadingRelayers) {
     state.isLoadingRelayers = isLoadingRelayers
   }
@@ -243,13 +243,13 @@ export const actions = {
       const isRelayerUpdated = () => {
         const relayerVersion = response.data.version
 
-        const { major, patch, prerelease } = parseSemanticVersion(relayerVersion)
+        const { major, minor, patch, prerelease } = parseSemanticVersion(relayerVersion)
         // Save backwards compatibility with V4 relayers for Ethereum Mainnet
         const requiredMajor = netId === 1 ? '4' : '5'
         const isUpdatedMajor = major === requiredMajor
 
         if (prerelease) return false
-        return isUpdatedMajor && (Number(patch) >= 5 || netId !== 1) // Patch checking - also backwards compatibility for Mainnet
+        return isUpdatedMajor && (Number(minor) > 1 || Number(patch) >= 5 || netId !== 1) // Patch checking - also backwards compatibility for Mainnet
       }
 
       if (!isRelayerUpdated()) {
@@ -263,6 +263,7 @@ export const actions = {
         name: ensName,
         relayerAddress,
         netId: response.data.netId,
+        version: response.data.version,
         ethPrices: response.data.ethPrices,
         address: response.data.rewardAccount,
         currentQueue: response.data.currentQueue,
@@ -278,41 +279,50 @@ export const actions = {
 
     return result
   },
-  async pickRandomRelayer({ rootGetters, commit, dispatch, getters }) {
+  async pickRandomRelayer({ state, rootState, rootGetters, commit, dispatch, getters }) {
     const netId = rootGetters['metamask/netId']
     const { ensSubdomainKey } = rootGetters['metamask/networkConfig']
 
+    const pick = ++lastPick
+
     commit('SET_IS_LOADING_RELAYERS', true)
-
-    const registeredRelayers = await relayerRegisterService(getters.ethProvider).getRelayers(ensSubdomainKey)
-
-    const requests = []
-    for (const registeredRelayer of registeredRelayers) {
-      requests.push(dispatch('observeRelayer', { relayer: registeredRelayer }))
+    if (state.validRelayers.some((relayer) => Number(relayer.netId) !== Number(netId))) {
+      commit('SAVE_VALIDATED_RELAYERS', [])
     }
-    let statuses = await Promise.all(requests)
-
-    // Filter out invalid and duplicate relayers
-    statuses = Object.values(
-      statuses
-        .filter((item) => item.isValid)
-        .reduce((statuses, item) => {
-          statuses[item.name] = item // Filter duplicates by relayer's ENS
-          return statuses
-        }, {})
-    ).sort((a, b) => new BN(b.stakeBalance).comparedTo(new BN(a.stakeBalance))) // sort by relayer's stakeBalance
-    // const validRelayerENSnames = statuses.map((relayer) => relayer.name)
-    commit('SAVE_VALIDATED_RELAYERS', statuses)
-    console.log('filtered statuses ', statuses)
 
     try {
+      const registeredRelayers = await relayerRegisterService(getters.ethProvider).getRelayers(
+        ensSubdomainKey
+      )
+
+      const requests = []
+      for (const registeredRelayer of registeredRelayers) {
+        requests.push(dispatch('observeRelayer', { relayer: registeredRelayer }))
+      }
+      let statuses = await Promise.all(requests)
+      if (pick !== lastPick) return
+
+      // Filter out invalid and duplicate relayers
+      statuses = Object.values(
+        statuses
+          .filter((item) => item.isValid)
+          .reduce((statuses, item) => {
+            statuses[item.name] = item // Filter duplicates by relayer's ENS
+            return statuses
+          }, {})
+      ).sort((a, b) => new BN(b.stakeBalance).comparedTo(new BN(a.stakeBalance))) // sort by relayer's stakeBalance
+      // const validRelayerENSnames = statuses.map((relayer) => relayer.name)
+      if (statuses.length) commit('SAVE_VALIDATED_RELAYERS', statuses) // else the last list is kept
+      console.log('filtered statuses ', statuses)
+
       const {
         name,
         realUrl,
         address,
         ethPrices,
         stakeBalance,
-        tornadoServiceFee
+        tornadoServiceFee,
+        version
       } = pickWeightedRandomRelayer(statuses, netId)
 
       console.log('Selected relayer', name, tornadoServiceFee)
@@ -322,10 +332,17 @@ export const actions = {
         ethPrices,
         url: realUrl,
         stakeBalance,
-        tornadoServiceFee
+        tornadoServiceFee,
+        version
       })
-    } catch {
-      console.error('Method pickRandomRelayer has not picked relayer')
+      if (rootState.application.withdrawNote) {
+        dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true }).catch((err) =>
+          console.error('calculateWithdrawalFeeViaRelayer', err.message)
+        )
+      }
+    } catch (err) {
+      console.error('Method pickRandomRelayer has not picked relayer', err.message)
+      if (pick !== lastPick) return
       dispatch(
         'notice/addNotice',
         {
@@ -337,8 +354,9 @@ export const actions = {
         },
         { root: true }
       )
+    } finally {
+      if (pick === lastPick) commit('SET_IS_LOADING_RELAYERS', false)
     }
-    commit('SET_IS_LOADING_RELAYERS', false)
   },
   async getKnownRelayerData({ rootGetters, getters }, { relayerAddress, name }) {
     const { ensSubdomainKey } = rootGetters['metamask/networkConfig']
@@ -393,6 +411,9 @@ export const actions = {
 
     if (knownRelayer) {
       const knownRelayerData = await dispatch('getKnownRelayerData', knownRelayer)
+      if (!knownRelayerData) {
+        throw new Error('canNotFetchStatusFromTheRelayer')
+      }
       return knownRelayerData
     }
 
@@ -403,7 +424,7 @@ export const actions = {
     try {
       const relayerData = await dispatch('getRelayerData', { url, name })
 
-      const { error, isValid, realUrl, address, ethPrices, tornadoServiceFee } = await dispatch(
+      const { error, isValid, realUrl, address, ethPrices, tornadoServiceFee, version } = await dispatch(
         'askRelayerStatus',
         relayerData
       )
@@ -417,6 +438,7 @@ export const actions = {
         name,
         url: realUrl || '',
         address: address || '',
+        version,
         tornadoServiceFee: tornadoServiceFee || 0.0,
         ethPrices: ethPrices || { torn: '1' }
       }
@@ -432,6 +454,7 @@ export const actions = {
 
     const config = networkConfig[`netId${netId}`]
     const contract = config.tokens[currency].instanceAddress[amount]
+    let refusal
 
     try {
       const { proof, args } = rootState.application.notes[note]
@@ -460,7 +483,8 @@ export const actions = {
 
       if (response.status === 400) {
         const { error } = await response.json()
-        throw new Error(error)
+        refusal = getErrorReason(error)
+        throw new Error(refusal)
       }
 
       if (response.status === 200) {
@@ -481,16 +505,22 @@ export const actions = {
 
         dispatch('runJobWatcherWithNotifications', { id, type: 'tornado', netId })
       } else {
-        throw new Error(this.app.i18n.t('unknownError'))
+        refusal = `HTTP ${response.status}`
+        throw new Error(refusal)
       }
     } catch (e) {
       console.error('relayTornadoWithdraw', e)
       const { name, url } = state.selectedRelayer
-      throw new Error(this.app.i18n.t('relayRequestFailed', { relayerName: name === 'custom' ? url : name }))
+      const relayerName = name === 'custom' ? url : name
+      throw new Error(
+        refusal
+          ? this.app.i18n.t('relayerRefusal', { relayerName, reason: refusal })
+          : this.app.i18n.t('relayRequestFailed', { relayerName })
+      )
     }
   },
   async runJobWatcherWithNotifications({ dispatch, state }, { routerLink, id, netId, type }) {
-    const { amount, currency } = state.jobs[`netId${netId}`][type][id]
+    const { amount, currency, relayerUrl } = state.jobs[`netId${netId}`][type][id]
     const noticeId = await dispatch(
       'notice/addNotice',
       {
@@ -508,8 +538,12 @@ export const actions = {
     )
 
     try {
-      await dispatch('runJobWatcher', { id, netId, type, noticeId })
-      dispatch('deleteJob', { id, netId, type })
+      const isConfirmed = await dispatch('runJobWatcher', { id, netId, type, noticeId })
+      if (isConfirmed) {
+        dispatch('deleteJob', { id, netId, type })
+      } else if (!state.jobs[`netId${netId}`][type][id]) {
+        dispatch('notice/deleteNotice', { id: noticeId }, { root: true })
+      }
     } catch (err) {
       dispatch(
         'notice/updateNotice',
@@ -527,16 +561,19 @@ export const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'relayerError',
+            untranslatedTitle: this.app.i18n.t('relayerRefusal', {
+              relayerName: relayerUrl,
+              reason: getErrorReason(err)
+            }),
             type: 'danger'
-          }
+          },
+          interval: 10000
         },
         { root: true }
       )
     }
   },
   deleteJob({ state, dispatch, commit }, { id, netId, type }) {
-    dispatch('stopFinishJobWatcher', { id })
     const { amount, currency, action, fee, txHash, note } = state.jobs[`netId${netId}`][type][id]
 
     commit('DELETE_JOB', { id, netId, type })
@@ -547,150 +584,141 @@ export const actions = {
       { root: true }
     )
   },
-  runJobWatcher({ state, dispatch }, { id, netId, type, noticeId }) {
-    console.log('runJobWatcher started for job', id)
-    return new Promise((resolve, reject) => {
-      const getConfirmations = async ({ id, netId, type, noticeId, retryAttempt = 0, noticeCalls = 0 }) => {
-        try {
-          const job = state.jobs[`netId${netId}`][type][id]
+  // Asks the RPC of the user, the relayer isn't trusted. Returns the hash if the note is spent,
+  // false if the withdrawal hasn't happened, and undefined if it can't be told yet
+  async getWithdrawalTxHash({ state, rootState, rootGetters, dispatch }, { id, netId, type }) {
+    try {
+      const { note, txHash } = state.jobs[`netId${netId}`][type][id]
+      const parsedNote = parseNote(note)
+      const contract = rootGetters['application/instanceContract'](parsedNote)
+      const web3 = this.$provider.getWeb3(rootState.settings[`netId${netId}`].rpc.url)
 
-          if (job.status === 'FAILED') {
-            retryAttempt = 6
-            throw new Error('Relayer is not responding')
-          }
+      const isSpent = await contract.methods.isSpent(parsedNote.nullifierHex).call()
+      const receipt =
+        txHash &&
+        (await web3.eth.getTransactionReceipt(txHash).catch((err) => {
+          console.error('getTransactionReceipt', err.message)
+        }))
 
-          const response = await fetch(`${job.relayerUrl}v1/jobs/${id}`, {
-            method: 'GET',
-            mode: 'cors',
-            cache: 'no-cache',
-            headers: {
-              'Content-Type': 'application/json'
-            },
-            redirect: 'error'
-          })
-          if (response.status === 400) {
-            const { error } = await response.json()
-            console.error('runJobWatcher', error)
-            throw new Error(this.app.i18n.t('relayerError'))
-          }
-
-          if (response.status === 200) {
-            await dispatch('handleResponse', {
-              id,
-              response,
-              job,
-              type,
-              netId,
-              retryAttempt,
-              noticeId,
-              noticeCalls,
-              resolve,
-              getConfirmations
-            })
-          } else {
-            throw new Error(this.app.i18n.t('unknownError'))
-          }
-        } catch (e) {
-          if (retryAttempt < 5) {
-            retryAttempt++
-
-            setTimeout(
-              () =>
-                getConfirmations({
-                  id,
-                  netId,
-                  type,
-                  noticeId,
-                  retryAttempt,
-                  noticeCalls
-                }),
-              3000
-            )
-          }
-          reject(e.message)
-        }
+      if (!isSpent) {
+        return txHash && !receipt ? undefined : false // without a receipt the transaction can be pending
       }
-      getConfirmations({ id, netId, type, noticeId })
-      dispatch('finishJobWatcher', { id, netId, type })
-    })
-  },
-  async handleResponse(
-    { state, rootGetters, commit, dispatch, getters, rootState },
-    { response, id, job, type, netId, retryAttempt, resolve, getConfirmations, noticeId, noticeCalls }
-  ) {
-    const { amount, currency } = job
-    const { txHash, confirmations, status, failedReason } = await response.json()
-    console.log('txHash, confirmations, status, failedReason', txHash, confirmations, status, failedReason)
-    commit('UPDATE_JOB', { id, netId, type, txHash, confirmations, status, failedReason })
 
-    if (status === 'FAILED') {
-      dispatch('stopFinishJobWatcher', { id })
-      commit('DELETE_JOB', { id, netId, type })
-      retryAttempt = 6
-      console.error('runJobWatcher.handleResponse', failedReason)
+      const isWithdrawal = receipt?.logs.some(
+        ({ address, data }) =>
+          address.toLowerCase() === contract._address.toLowerCase() &&
+          data.includes(parsedNote.nullifierHex.slice(2))
+      )
+      if (isWithdrawal) {
+        return txHash
+      }
 
-      throw new Error(this.app.i18n.t('relayerError'))
+      // Events are loaded from the RPC of the selected network
+      if (Number(rootState.metamask.netId) === Number(netId)) {
+        const event = await dispatch(
+          'application/loadWithdrawalEvent',
+          { withdrawNote: note },
+          { root: true }
+        )
+        return event?.txHash
+      }
+    } catch (err) {
+      console.error('getWithdrawalTxHash', err.message)
     }
+  },
+  getJobStatus({ state }, { id, netId, type }) {
+    const { relayerUrl } = state.jobs[`netId${netId}`][type][id]
+    const request = fetch(`${relayerUrl}v1/jobs/${id}`, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-cache',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      redirect: 'error'
+    }).then((response) => {
+      if (response.status !== 200) {
+        throw new Error(`Relayer has answered with ${response.status}`)
+      }
+      return response.json()
+    })
+    const timeout = sleep(10000).then(() => {
+      throw new Error('Relayer has not answered in time')
+    })
 
-    if (txHash && noticeCalls === 0 && (Number(confirmations) > 0 || status === 'CONFIRMED')) {
-      noticeCalls++
+    return Promise.race([request, timeout])
+  },
+  // Returns true if the withdrawal is confirmed on-chain, false if its result is still unknown
+  async runJobWatcher({ state, commit, dispatch }, { id, netId, type, noticeId }) {
+    const { amount, currency } = state.jobs[`netId${netId}`][type][id]
+    const deadline = Date.now() + JOB_TIMEOUT
+    let failedRequests = 0
+    let shownResult
 
+    const showResult = (path, notice, interval) => {
+      if (shownResult === path) return
+      shownResult = path
       dispatch(
         'notice/updateNotice',
-        {
-          id: noticeId,
-          notice: {
-            title: {
-              path: 'withdrawnValue',
-              amount,
-              currency
-            },
-            type: 'success',
-            txHash
-          },
-          interval: 10000
-        },
+        { id: noticeId, notice: { title: { path, amount, currency }, ...notice }, interval },
         { root: true }
       )
     }
 
-    if (status === 'CONFIRMED') {
-      console.log(`Job ${id} has enough confirmations`)
-      resolve(txHash)
-    } else {
-      setTimeout(() => getConfirmations({ id, netId, type, noticeId, retryAttempt, noticeCalls }), 3000)
+    // The user can remove the job while its result is unknown
+    while (state.jobs[`netId${netId}`][type][id]) {
+      let job = {}
+      try {
+        job = await dispatch('getJobStatus', { id, netId, type })
+        if (!state.jobs[`netId${netId}`][type][id]) return false
+        const { txHash, confirmations, status, failedReason } = job
+        commit('UPDATE_JOB', { id, netId, type, txHash, confirmations, status, failedReason })
+        failedRequests = 0
+      } catch (err) {
+        console.error('getJobStatus', err.message)
+        failedRequests++
+      }
+
+      const isFailed = job.status === 'FAILED'
+      const isLost = failedRequests >= MAX_FAILED_REQUESTS
+      const isExpired = Date.now() > deadline
+      const isLastCheck = job.status === 'CONFIRMED' || isFailed || isLost || isExpired
+
+      if (isLastCheck || (Number(job.confirmations) > 0 && shownResult !== 'withdrawnValue')) {
+        const txHash = await dispatch('getWithdrawalTxHash', { id, netId, type })
+        if (!state.jobs[`netId${netId}`][type][id]) return false
+
+        if (txHash) {
+          showResult('withdrawnValue', { type: 'success', txHash }, 10000)
+          if (isLastCheck) {
+            commit('UPDATE_JOB', { ...job, id, netId, type, txHash })
+            return true
+          }
+        } else if (isFailed && txHash === false) {
+          commit('DELETE_JOB', { id, netId, type })
+          throw new Error(job.failedReason || this.app.i18n.t('unknownError'))
+        } else if (isFailed || isLost || isExpired) {
+          showResult('withdrawalUnknown', { type: 'warning' })
+        }
+      }
+
+      if (isExpired) {
+        const { txHash } = state.jobs[`netId${netId}`][type][id]
+        commit('UPDATE_JOB', { id, netId, type, txHash, status: 'UNKNOWN' })
+        return false
+      }
+      await sleep(isLost || isFailed ? 15000 : 3000)
     }
-  },
-  finishJobWatcher({ state, rootGetters, commit, dispatch, getters, rootState }, { id, netId, type }) {
-    const timerId = setTimeout(() => {
-      const { txHash, confirmations } = state.jobs[`netId${netId}`][type][id]
-      commit('UPDATE_JOB', {
-        id,
-        netId,
-        type,
-        txHash,
-        confirmations,
-        status: 'FAILED',
-        failedReason: this.app.i18n.t('relayerIsNotResponding')
-      })
-      commit('DELETE_JOB_WATCHER', { id })
-    }, 15 * 60 * 1000)
-    commit('ADD_JOB_WATCHER', { id, timerId })
-  },
-  stopFinishJobWatcher({ state, rootGetters, commit, dispatch, getters, rootState }, { id }) {
-    console.log(`Stop finishJobWatcher ${id}`)
-    const { timerId } = state.jobWatchers[id]
-    clearTimeout(timerId)
-    commit('DELETE_JOB_WATCHER', { id })
+    return false
   },
   runAllJobs({ state, commit, dispatch, rootState }) {
     const netId = rootState.metamask.netId
     const jobs = state.jobs[`netId${netId}`]
 
     for (const type in jobs) {
-      for (const [id, { status }] of Object.entries(jobs[type])) {
+      for (const [id, { timestamp }] of Object.entries(jobs[type])) {
         const job = { id, netId, type }
-        if (status === 'FAILED') {
+        if (Date.now() / 1000 - timestamp > JOB_LIFETIME) {
           commit('DELETE_JOB', job)
         } else {
           dispatch('runJobWatcherWithNotifications', job)

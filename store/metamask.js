@@ -6,6 +6,7 @@ import { SnackbarProgrammatic as Snackbar, DialogProgrammatic as Dialog } from '
 import { PROVIDERS } from '@/constants'
 import networkConfig from '@/networkConfig'
 import { walletConnectConnector } from '@/services'
+import { getErrorReason, isWalletRejection } from '@/utils'
 
 const { toChecksumAddress } = require('web3-utils')
 
@@ -162,6 +163,10 @@ const actions = {
         // Mainnet without an EIP-1559 estimate: no legacy gasPrice, the wallet sets EIP-1559 fees itself
         delete gasParams.gasPrice
       }
+      if (eipDisable) {
+        delete gasParams.maxFeePerGas
+        delete gasParams.maxPriorityFeePerGas
+      }
 
       const callParams = {
         method,
@@ -177,7 +182,10 @@ const actions = {
 
       dispatch('loading/showConfirmLoader', {}, { root: true })
 
-      const txHash = await this.$provider.sendRequest(callParams)
+      // Not sendRequest: it drops the code and the data of the error
+      const txHash = await (this.$provider.version === 'old'
+        ? this.$provider._sendAsync(callParams)
+        : this.$provider.provider.request(callParams))
 
       dispatch(
         'loading/changeText',
@@ -207,7 +215,7 @@ const actions = {
 
       return txHash
     } catch (err) {
-      if (err.message.includes('EIP-1559')) {
+      if (!eipDisable && err?.message?.includes('EIP-1559')) {
         return await dispatch('sendTransaction', {
           method,
           params,
@@ -217,7 +225,10 @@ const actions = {
           eipDisable: true
         })
       } else {
-        throw new Error(this.app.i18n.t('rejectedRequest', { description: state.walletName }))
+        const isRejected = err?.code ? [4001, 5000].includes(err.code) : isWalletRejection(err || {})
+        const message = isRejected ? 'rejectedRequest' : 'walletError'
+        const description = state.walletName
+        throw new Error(this.app.i18n.t(message, { description, reason: getErrorReason(err) }))
       }
     } finally {
       dispatch('loading/disable', {}, { root: true })

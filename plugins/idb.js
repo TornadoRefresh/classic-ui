@@ -43,7 +43,7 @@ class IndexedDB {
         // A tab with the previous version prevents the upgrade: work without the database instead of waiting for it
         const blocked = () => reject(new Error(INDEX_DB_ERROR))
         openDB(this.dbName, 35, { ...this.options, blocked }).then(resolve, reject)
-        setTimeout(blocked, 2000) // the browser reports only the first waiting request as blocked
+        setTimeout(blocked, 10000) // the browser reports only the first waiting request as blocked
       }) // version (optional): Schema version, or undefined to open the current version.
       this.onEventHandler()
 
@@ -231,6 +231,7 @@ class IndexedDB {
 
 export default async (ctx, inject) => {
   const instances = new Map()
+  const openings = []
 
   const DEPOSIT_INDEXES = [
     { name: 'transactionHash', unique: false },
@@ -304,8 +305,10 @@ export default async (ctx, inject) => {
 
     instances.set(options.dbName, instance)
 
-    await instance.initDB()
+    openings.push(instance.initDB())
   }
+
+  await Promise.all(openings)
 
   const getInstance = (netId) => instances.get(`tornado_cash_${netId}`)
 

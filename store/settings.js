@@ -58,9 +58,12 @@ export const actions = {
   },
   async preselectRpc({ getters, commit, dispatch }, { netId, isEthRpc = false }) {
     const savedRpc = getters.getRpc(netId)
+    const { rpcUrls } = networkConfig[`netId${netId}`]
+    const isRemoved =
+      savedRpc.name !== 'custom' && !Object.values(rpcUrls).some(({ url }) => url === savedRpc.url)
     const { isValid, error } = await dispatch('checkRpc', { ...savedRpc, netId, isEthRpc })
 
-    if (isValid) {
+    if (isValid && !isRemoved) {
       return
     }
 
@@ -68,8 +71,6 @@ export const actions = {
     if (savedRpc.name === 'custom') {
       throw new Error(`${this.app.i18n.t('customRpc')} RPC: ${error}`)
     }
-
-    const { rpcUrls } = networkConfig[`netId${netId}`]
 
     for (const [, { name, url }] of Object.entries(rpcUrls)) {
       const { isValid, error } = await dispatch('checkRpc', { url, netId, isEthRpc })

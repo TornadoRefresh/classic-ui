@@ -1,5 +1,7 @@
 const NOTICE_INTERVAL = 10000
 
+let lastNotice = 0 // several notices can be added in the same millisecond
+
 export const state = () => {
   return {
     notices: [],
@@ -28,7 +30,7 @@ export const mutations = {
 export const actions = {
   addNotice({ commit }, { notice }) {
     return new Promise((resolve) => {
-      const id = `f${(+new Date()).toString(16)}`
+      const id = `f${(+new Date()).toString(16)}_${++lastNotice}`
       commit('ADD_NOTICE', { ...notice, id, isShowed: true })
       resolve(id)
     })

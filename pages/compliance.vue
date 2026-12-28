@@ -323,6 +323,9 @@ export default {
           if (!event) {
             throw new Error('thereIsNoRelatedDeposit')
           }
+          if (event.isSpent === undefined) {
+            throw new Error('depositsAreNotLoaded')
+          }
 
           const { timestamp, txHash, isSpent } = event
 

@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+import { createHash } from 'crypto'
 import zlib from 'zlib'
 import axios from 'axios'
 import Web3 from 'web3'
@@ -6,7 +7,13 @@ import Web3 from 'web3'
 import { detectMob } from '@/utils'
 import networkConfig from '@/networkConfig'
 
-const { APP_ENS_NAME } = process.env
+const { APP_ENS_NAME = 'tornadocash.eth' } = process.env
+
+// SHA-256 of the files used for proofs. They can come from public gateways, and the circuit contains code
+const FILE_HASHES = {
+  'tornado.json.gz': '29a1cc5303d995168f450402b1b2bf65d7e4b54811289b1f2b7a337aab61a8fb',
+  'tornadoProvingKey.bin.gz': '6b8874fcf0400ad39683aadf7828f331a8ef0c651a8171404dc8fa2bcb190d3b'
+}
 
 const groth16 = require('@tornado/websnark/src/groth16')
 
@@ -62,8 +69,18 @@ async function fetchFile({ url, name, getProgress, id, retryAttempt = 0 }) {
         }
       }
     })
+    const buffer = Buffer.from(await response.data.arrayBuffer())
 
-    return response
+    if (
+      FILE_HASHES[name] &&
+      createHash('sha256')
+        .update(buffer)
+        .digest('hex') !== FILE_HASHES[name]
+    ) {
+      throw new Error(`${url}/${name} is not the expected file`)
+    }
+
+    return buffer
   } catch (err) {
     if (!id) {
       id = await getIPFSIdFromENS(APP_ENS_NAME)
@@ -79,9 +96,9 @@ async function fetchFile({ url, name, getProgress, id, retryAttempt = 0 }) {
       const fallbackUrl = knownResources[retryAttempt]
       retryAttempt++
 
-      const response = await fetchFile({ name, getProgress, retryAttempt, id, url: fallbackUrl })
+      const buffer = await fetchFile({ name, getProgress, retryAttempt, id, url: fallbackUrl })
 
-      return response
+      return buffer
     }
     throw err
   }
@@ -96,8 +113,7 @@ async function download({ name, contentType, getProgress, eventName = 'events' }
   try {
     // eslint-disable-next-line no-undef
     const prefix = __webpack_public_path__.slice(0, -7)
-    const response = await fetchFile({ getProgress, url: prefix, name })
-    const buffer = Buffer.from(await response.data.arrayBuffer())
+    const buffer = await fetchFile({ getProgress, url: prefix, name })
     const content = zlib.inflateSync(buffer)
 
     return content

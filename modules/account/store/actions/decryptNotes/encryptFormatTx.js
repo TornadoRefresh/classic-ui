@@ -40,6 +40,7 @@ export async function _encryptFormatTx({ dispatch, getters, rootGetters }, { eve
     )
   )
 
+  let isComplete = true
   const eventBatches = getBatches(encryptedEvents)
 
   for await (const batch of eventBatches) {
@@ -50,11 +51,13 @@ export async function _encryptFormatTx({ dispatch, getters, rootGetters }, { eve
           return
         }
         const { service } = instances[`${netId}${instance.amount}${instance.currency}`]
-        return getDeposit({ event, netId, service, instance })
+        return getDeposit({ event, netId, service, instance }).catch((err) => {
+          console.error('getDeposit', err.message)
+          isComplete = false
+        })
       })
 
       const proceedDeposits = await Promise.all(depositPromises)
-      console.log({ proceedDeposits })
 
       dispatch(
         'loading/changeText',
@@ -63,13 +66,23 @@ export async function _encryptFormatTx({ dispatch, getters, rootGetters }, { eve
       )
 
       const proceedEvents = await Promise.all(
-        proceedDeposits.map(([event, deposit]) => proceedEvent({ event, getters, deposit, netId, dispatch }))
+        proceedDeposits
+          .filter(Boolean)
+          .map(([event, deposit]) => proceedEvent({ event, getters, deposit, netId, dispatch }))
       )
 
       result = result.concat(proceedEvents)
     } catch (e) {
       console.error('_encryptFormatTx', e)
     }
+  }
+
+  if (!isComplete) {
+    dispatch(
+      'notice/addNoticeWithInterval',
+      { notice: { title: 'depositsAreNotLoaded', type: 'warning' }, interval: 10000 },
+      { root: true }
+    )
   }
 
   dispatch('loading/disable', {}, { root: true })
@@ -127,7 +140,8 @@ async function getDeposit({ netId, event, service, instance }) {
   const foundEvent = await service.findEvent({
     eventName: 'commitment',
     eventToFind: commitmentHex,
-    type: eventsType.DEPOSIT
+    type: eventsType.DEPOSIT,
+    isStrict: true
   })
 
   if (!foundEvent) {
@@ -137,7 +151,8 @@ async function getDeposit({ netId, event, service, instance }) {
   const isSpent = await service.findEvent({
     eventName: 'nullifierHash',
     eventToFind: nullifierHex,
-    type: eventsType.WITHDRAWAL
+    type: eventsType.WITHDRAWAL,
+    isStrict: true
   })
 
   const deposit = {

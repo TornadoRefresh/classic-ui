@@ -142,7 +142,8 @@ class EventService {
   }
 
   updateEventProgress(percentage, type) {
-    if (store) {
+    // Checks in the background don't open the loader
+    if (store?.state.loading.enabled) {
       store.dispatch('loading/updateProgress', {
         message: `Fetching past ${type} events`,
         progress: Math.ceil(percentage * 100)
@@ -240,11 +241,17 @@ class EventService {
     )
   }
 
-  async findEvent({ eventName, eventToFind, type }) {
+  // isStrict: throws if the event is not found, but some events could not be loaded
+  async findEvent({ eventName, eventToFind, type, isStrict }) {
     const indexedEvent = await fromPoolIndex(this, (index, pool) => index.findEvent(pool, type, eventToFind))
 
-    if (indexedEvent !== undefined) {
-      return indexedEvent ? { ...indexedEvent, timestamp: indexedEvent.time } : undefined
+    if (indexedEvent) {
+      return { ...indexedEvent, timestamp: indexedEvent.time }
+    }
+
+    // It's normal that a note isn't spent, but its deposit must exist: look for it without the index too
+    if (indexedEvent !== undefined && type === eventsType.WITHDRAWAL) {
+      return
     }
 
     const instanceName = this.getInstanceName(type)
@@ -275,9 +282,13 @@ class EventService {
       }
     }
 
-    const { events } = await this.updateEvents(type, savedEvents)
+    const { events, isComplete } = await this.updateEvents(type, savedEvents)
+    event = events.find((event) => event[eventName] === eventToFind)
 
-    return events.find((event) => event[eventName] === eventToFind)
+    if (!event && !isComplete && isStrict) {
+      throw new Error(`${type} events are not complete`)
+    }
+    return event
   }
 
   getContract({ netId, amount, currency }) {

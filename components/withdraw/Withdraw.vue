@@ -109,6 +109,9 @@
         <p class="help">
           <span class="has-text-warning">{{ error.type }}</span> {{ error.message }}
         </p>
+        <p v-if="isRecipientConnected" class="help is-warning" data-test="recipient_is_connected_wallet">
+          {{ $t('recipientIsConnectedWallet') }}
+        </p>
       </div>
       <RelayerTotal v-show="shouldShowRelayerTotal" />
       <WithdrawTotal
@@ -146,7 +149,6 @@
 import { mapState, mapGetters } from 'vuex'
 import { getTornadoKeys } from '@/store/snark'
 
-import { parseNote } from '@/utils'
 import { DONATIONS_ADDRESS } from '@/constants'
 
 import { LinkIcon, SettingsIcon } from '@/components/icons'
@@ -190,6 +192,7 @@ export default {
   computed: {
     ...mapState('application', ['note', 'withdrawType', 'ethToReceive']),
     ...mapState('relayer', ['isLoadingRelayers']),
+    ...mapState('metamask', ['ethAccount']),
     ...mapGetters('txHashKeeper', ['txExplorerUrl']),
     ...mapGetters('application', ['isNotEnoughTokens', 'selectedStatisticCurrency']),
     ...mapGetters('metamask', ['networkConfig', 'netId', 'isLoggedIn']),
@@ -235,6 +238,13 @@ export default {
     },
     isValidAddress() {
       return isAddress(this.withdrawAddress)
+    },
+    isRecipientConnected() {
+      return (
+        this.isValidAddress &&
+        Boolean(this.ethAccount) &&
+        toChecksumAddress(this.withdrawAddress) === toChecksumAddress(this.ethAccount)
+      )
     },
     notEnoughPassedTime() {
       return this.$moment().unix() - Number(this.depositTimestamp) < 86400 // less than 24 hours
@@ -311,7 +321,6 @@ export default {
               this.withdrawNote = `tornado-${currency}-${amount}-${noteNetId}-${note}`
               return
             }
-            this.getLogs(withdrawNote)
             this.$store.commit('application/SET_WITHDRAW_NOTE', withdrawNote)
             const netIdMissmatch = Number(noteNetId) !== Number(this.netId)
 
@@ -337,12 +346,15 @@ export default {
               })
             }
             this.$store.dispatch('application/setAndUpdateStatistic', { currency, amount: Number(amount) })
-            this.$store.dispatch('fees/calculateWithdrawalFeeViaRelayer', {})
             this.$store.dispatch('loading/updateProgress', { progress: -1 })
             this.depositsPast = Number(depositsPast) <= 0 ? 0 : depositsPast
             this.depositTxHash = txHash
             this.depositTimestamp = timestamp
             this.isSpent = isSpent
+            // It sets the default ETH purchase, which must not change after the note is loaded
+            await this.$store
+              .dispatch('fees/calculateWithdrawalFeeViaRelayer', { isNewNote: true })
+              .catch((err) => console.error('calculateWithdrawalFeeViaRelayer', err.message))
           }
         } catch (err) {
           this.error = {
@@ -413,23 +425,6 @@ export default {
     getProgress(value) {
       document.documentElement.style.setProperty('--width-animation', `${value}%`)
     },
-    getLogs(note) {
-      try {
-        if (!note) {
-          return
-        }
-
-        const { commitmentHex, nullifierHex } = parseNote(note)
-
-        console.log('\n\nYOUR NOTE DATA:')
-        console.log('note:', note)
-
-        console.log('commitment:', commitmentHex)
-        console.log('nullifierHash:', nullifierHex)
-      } catch (err) {
-        console.log(`Get logs: ${err.message}`)
-      }
-    },
     async onWithdraw() {
       const note = this.withdrawNote.split('-')[4]
       if (note.length !== 126) {
@@ -465,6 +460,7 @@ export default {
           width: 440,
           props: {
             note: this.withdrawNote,
+            recipient: this.withdrawAddress,
             withdrawType: this.withdrawType
           }
         })

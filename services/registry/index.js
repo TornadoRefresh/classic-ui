@@ -114,9 +114,6 @@ class RelayerRegister {
   // 2) Hybrid fetching logic: Subgraph for history + RPC for latest
   // ============================================================
   fetchRelayers = async () => {
-    const currentBlock = await this.provider.getBlockNumber()
-    const safeBlock = Math.max(REGISTRY_DEPLOYED_BLOCK[1], currentBlock - SAFE_WINDOW_BLOCKS)
-
     // Historical data: rely on the unified GraphQL service
     let historical = []
     try {
@@ -134,7 +131,10 @@ class RelayerRegister {
 
     // Latest data: fetch recent blocks via RPC
     let latest = []
+    let currentBlock
     try {
+      currentBlock = await this.provider.getBlockNumber()
+      const safeBlock = Math.max(REGISTRY_DEPLOYED_BLOCK[1], currentBlock - SAFE_WINDOW_BLOCKS)
       latest = await this.fetchLatestEventsViaRPC(safeBlock, currentBlock)
     } catch (err) {
       console.error('[fetchRelayers] RPC latest window failed:', err)
@@ -152,7 +152,13 @@ class RelayerRegister {
       }
     }
 
-    await this.saveEvents({ storeName: 'register_events', lastSyncBlock: currentBlock, events: allRelayers })
+    if (currentBlock) {
+      await this.saveEvents({
+        storeName: 'register_events',
+        lastSyncBlock: currentBlock,
+        events: allRelayers
+      })
+    }
     return allRelayers
   }
 
@@ -235,7 +241,7 @@ class RelayerRegister {
   getValidRelayers = async (relayers, ensSubdomainKey) => {
     if (!relayers || !relayers.length) return []
 
-    const cacheKey = `${ensSubdomainKey}_${relayers.length}`
+    const cacheKey = `${ensSubdomainKey}_${relayers.map(({ ensName }) => ensName)}`
     const cached = validRelayersCache.get(cacheKey)
     if (cached && Date.now() - cached.timestamp < VALID_RELAYERS_TTL_MS) {
       return cached.data
@@ -253,8 +259,14 @@ class RelayerRegister {
 
     // Process in chunks of 100. Thanks to `allowFailure`, we can bundle a large number safely.
     const CHUNK_SIZE = 100
+    const chunks = []
     for (let i = 0; i < calls.length; i += CHUNK_SIZE) {
-      const chunkCalls = calls.slice(i, i + CHUNK_SIZE)
+      chunks.push({ i, size: CHUNK_SIZE })
+    }
+
+    let isComplete = true
+    for (const { i, size, isRetry } of chunks) {
+      const chunkCalls = calls.slice(i, i + size)
       try {
         const multicallResults = await this.multicall3.methods.aggregate3(chunkCalls).call({ gas: 30000000 })
 
@@ -282,6 +294,15 @@ class RelayerRegister {
         })
       } catch (err) {
         console.error('Multicall3 chunk failed:', err.message)
+        if (isRetry) {
+          isComplete = false
+        } else {
+          // Once more in two halves, the loop continues with them
+          await sleep(500)
+          const half = Math.ceil(chunkCalls.length / 2)
+          chunks.push({ i, size: half, isRetry: true })
+          if (half < chunkCalls.length) chunks.push({ i: i + half, size: half, isRetry: true })
+        }
       }
     }
 
@@ -290,7 +311,11 @@ class RelayerRegister {
       return this.filterRelayer(acc, curr, ensSubdomainKey, relayers[index])
     }, [])
 
-    validRelayersCache.set(cacheKey, { data: validRelayers, timestamp: Date.now() })
+    if (isComplete) {
+      validRelayersCache.set(cacheKey, { data: validRelayers, timestamp: Date.now() })
+    } else if (cached) {
+      return cached.data
+    }
     return validRelayers
   }
 

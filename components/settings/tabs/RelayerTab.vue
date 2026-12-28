@@ -96,6 +96,7 @@ export default {
     return {
       selectedRelayer: 'custom',
       checkingRelayer: false,
+      lastCheck: 0,
       customRelayerUrl: '',
       hasErrorRelayer: { type: '', msg: '' },
       isValidEthToReceive: true,
@@ -165,6 +166,8 @@ export default {
   },
   beforeDestroy() {
     this.$root.$off('resetSettings', this.onReset)
+    this.lastCheck++
+    this.updateFee()
   },
   methods: {
     ...mapMutations('relayer', ['SET_SELECTED_RELAYER']),
@@ -206,6 +209,8 @@ export default {
       debounce(this.checkRelayer, { url, name })
     },
     async checkRelayer({ url, name }) {
+      if (this._isDestroyed) return
+      const check = ++this.lastCheck
       this.hasErrorRelayer = { type: '', msg: '' }
       this.isValidRelayer = false
       this.checkingRelayer = true
@@ -214,11 +219,13 @@ export default {
         name,
         url
       })
+      if (check !== this.lastCheck) return
 
       if (isValid) {
         this.hasErrorRelayer.type = 'is-primary'
         this.hasErrorRelayer.msg = this.$t('relayerStatusOk')
         this.relayer = relayer
+        this.updateFee(relayer)
       } else {
         this.hasErrorRelayer.type = 'is-warning'
         this.hasErrorRelayer.msg = error
@@ -243,11 +250,13 @@ export default {
       }
     },
     onReset() {
+      this.lastCheck++
       this.hasErrorRelayer = { type: '', msg: '' }
       this.checkingRelayer = false
       this.isValidRelayer = true
 
       this.setRelayer(this.defaultRelayer)
+      this.updateFee()
       this.setEthToReceive(this.defaultEthToReceive)
     },
     onSave() {
@@ -260,6 +269,11 @@ export default {
       }
 
       this.save()
+    },
+    updateFee(relayer) {
+      this.$store
+        .dispatch('fees/calculateWithdrawalFeeViaRelayer', { relayer })
+        .catch((err) => console.error('calculateWithdrawalFeeViaRelayer', err.message))
     }
   }
 }

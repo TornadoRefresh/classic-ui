@@ -66,7 +66,7 @@
 /* eslint-disable no-console */
 import { mapActions, mapState, mapGetters } from 'vuex'
 
-import { sliceAddress } from '@/utils'
+import { getErrorReason, sliceAddress } from '@/utils'
 import { ConnectButton } from '@/components/web3Connect'
 
 export default {
@@ -127,9 +127,20 @@ export default {
     },
     async _sendDeposit() {
       this.$store.dispatch('loading/enable', { message: this.$t('preparingTransactionData') })
-      await this.sendDeposit({ isEncrypted: this.isEncrypted })
-      this.$store.dispatch('loading/disable')
-      this.$parent.close()
+      try {
+        await this.sendDeposit({ isEncrypted: this.isEncrypted })
+        this.$parent.close()
+      } catch (err) {
+        this.$store.dispatch('notice/addNoticeWithInterval', {
+          notice: {
+            untranslatedTitle: getErrorReason(err, 300),
+            type: 'danger'
+          },
+          interval: 10000
+        })
+      } finally {
+        this.$store.dispatch('loading/disable')
+      }
     },
     async copyNoteAccount() {
       await this.$copyText(this.accounts.encrypt)

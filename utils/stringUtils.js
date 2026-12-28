@@ -41,6 +41,16 @@ export const parseSemanticVersion = (version) => {
   return groups
 }
 
+// Text of an error for a notice. It can come from a relayer or a wallet, so links are cut out
+export const getErrorReason = (err, maxLength = 150) => {
+  const reason = err?.data?.message || err?.reason || err?.message || err || 'unknown'
+  const isLink = (word) => /:\/\/|[^\s.]\.[^\s\d.,:;'")]{2}|\d+\.\d+\.\d+\.\d+/.test(word)
+  return String(reason)
+    .slice(0, 1000)
+    .replace(/\S+/g, (word) => (isLink(word) ? '…' : word))
+    .slice(0, maxLength)
+}
+
 export const isWalletRejection = (err) => {
   return /cance(l)+ed|denied|rejected/im.test(err.message)
 }
