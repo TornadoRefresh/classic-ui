@@ -4,7 +4,9 @@ import { hexToNumber } from 'web3-utils'
 import txStatus from './txStatus'
 
 import { eventsType } from '@/constants'
-import { createChainIdState, parseNote } from '@/utils'
+import { createChainIdState, parseNote, sleep } from '@/utils'
+
+const MAX_RECEIPT_ATTEMPTS = 10
 
 const initialState = createChainIdState({
   txs: {},
@@ -123,7 +125,7 @@ export const mutations = {
 }
 
 export const actions = {
-  async getInstances({ rootGetters, dispatch }, { txs }) {
+  async getInstances({ rootGetters }, { txs }) {
     const eventsInterface = rootGetters['application/eventsInterface']
 
     const instances = txs.reduce((acc, curr) => {
@@ -144,8 +146,6 @@ export const actions = {
       )
     )
 
-    dispatch('loading/disable', {}, { root: true })
-
     return instances
   },
   async checkPendingEncryptedTransaction({ dispatch, getters }) {
@@ -163,16 +163,18 @@ export const actions = {
         txHash: tx.txHash,
         type: eventsType.DEPOSIT,
         commitment: tx.commitmentHex,
-        service: instances[`${netId}${amount}${currency}`]
+        service: instances[`${netId}${amount}${currency}`].service
       })
     }
   },
-  async checkSpeedUpEncryptedTx({ commit, dispatch }, { txHash, commitment, netId, service, type }) {
+  async checkSpeedUpEncryptedTx({ commit, rootGetters }, { txHash, commitment, netId, service, type }) {
     try {
-      const result = await this.$provider.web3.eth.getTransactionReceipt(txHash)
+      const result = await this.$provider
+        .getWeb3(rootGetters['settings/getRpc'](netId).url)
+        .eth.getTransactionReceipt(txHash)
 
       if (result) {
-        const status = result.status === '0x0' ? txStatus.fail : txStatus.success
+        const status = result.status ? txStatus.success : txStatus.fail
 
         commit('CHANGE_TX_STATUS', {
           netId,
@@ -191,8 +193,8 @@ export const actions = {
             storeType: 'encryptedTxs',
             status: txStatus.success,
             timestamp: foundEvent.timestamp,
-            withdrawTxHash: foundEvent.txHash,
-            blockNumber: foundEvent.depositBlock
+            withdrawTxHash: foundEvent.transactionHash,
+            blockNumber: foundEvent.blockNumber
           })
         }
       }
@@ -212,8 +214,10 @@ export const actions = {
     })
 
     for (const tx of getters.encryptedTxs) {
-      if (!tx.isSpent) {
-        const { currency, amount, netId, nullifierHex } = parseNote(`${tx.prefix}-${tx.note}`)
+      const { nullifierHex } = tx // the note is encrypted
+
+      if (!tx.isSpent && nullifierHex) {
+        const [, currency, amount, netId] = tx.prefix.split('-')
 
         const isSpent = await instances[`${netId}${amount}${currency}`].service.findEvent({
           eventName: 'nullifierHash',
@@ -226,8 +230,6 @@ export const actions = {
         }
       }
     }
-
-    dispatch('loading/disable', {}, { root: true })
   },
   checkPendingTransaction({ getters, dispatch }) {
     const transactions = getters.txs
@@ -240,12 +242,14 @@ export const actions = {
       dispatch('checkPendingSpeedUpTx', { txHash: tx.txHash, note: `${tx.prefix}-${tx.note}`, netId })
     }
   },
-  async checkPendingSpeedUpTx({ commit, dispatch }, { txHash, netId, note }) {
+  async checkPendingSpeedUpTx({ commit, dispatch, rootGetters }, { txHash, netId, note }) {
     try {
-      const result = await this.$provider.web3.eth.getTransactionReceipt(txHash)
+      const result = await this.$provider
+        .getWeb3(rootGetters['settings/getRpc'](netId).url)
+        .eth.getTransactionReceipt(txHash)
 
       if (result) {
-        const status = result.status === '0x0' ? txStatus.fail : txStatus.success
+        const status = result.status ? txStatus.success : txStatus.fail
 
         commit('CHANGE_TX_STATUS', {
           storeType: 'txs',
@@ -277,11 +281,27 @@ export const actions = {
       throw new Error(`Method checkPendingSpeedUpTx has error ${err.message}`)
     }
   },
-  async runTxWatcher({ commit, dispatch }, { storeType = 'txs', txHash, netId, isSaving = true }) {
+  // Returns undefined if the result can't be told: the transaction can still be mined
+  async runTxWatcher(
+    { commit, dispatch },
+    { storeType = 'txs', txHash, netId, isSaving = true, attempt = 1 }
+  ) {
     console.log('runTxWatcher storeType txHash, netId', storeType, txHash, netId)
+
+    let receipt
     try {
-      // eslint-disable-next-line prefer-const
-      let { status, blockNumber } = await this.$provider.waitForTxReceipt({ txHash })
+      receipt = await this.$provider.waitForTxReceipt({ txHash })
+    } catch (err) {
+      console.error('waitForTxReceipt', err.message)
+      if (attempt === MAX_RECEIPT_ATTEMPTS || err.message.includes('Tx not minted')) {
+        return undefined
+      }
+      await sleep(5000)
+      return dispatch('runTxWatcher', { storeType, txHash, netId, isSaving, attempt: attempt + 1 })
+    }
+
+    try {
+      let { status, blockNumber } = receipt // eslint-disable-line prefer-const
       status = status === '0x0' ? txStatus.fail : txStatus.success
 
       if (isSaving) {
@@ -339,8 +359,8 @@ export const actions = {
           {
             id: noticeId,
             notice: {
-              title: 'transactionFailed',
-              type: 'danger'
+              title: success === false ? 'transactionFailed' : 'transactionIsUnknown',
+              type: success === false ? 'danger' : 'warning'
             }
           },
           { root: true }
@@ -379,8 +399,6 @@ export const actions = {
         }
       }
     }
-
-    dispatch('loading/disable', {}, { root: true })
   },
   async updateDeposit(
     { getters, commit, dispatch, rootGetters },

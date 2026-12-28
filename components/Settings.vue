@@ -151,6 +151,8 @@ export default {
   data() {
     return {
       checkingRpc: false,
+      lastRpcCheck: 0,
+      lastEthRpcCheck: 0,
       hasErrorRpc: { type: '', msg: '' },
       hasErrorEthRpc: { type: '', msg: '' },
       hasErrorGraphApiKey: { type: '', msg: '' },
@@ -275,11 +277,13 @@ export default {
       if (name === 'custom') {
         this.customEthRpcUrl = ''
         this.hasErrorEthRpc = { type: '', msg: '' }
+        this.lastEthRpcCheck++
         return
       }
       this._checkEthRpc({ name, url })
     },
     checkCustomRpc(url) {
+      this.lastRpcCheck++
       const trimmedUrl = url.trim()
       if (!trimmedUrl) {
         this.hasErrorRpc = { type: '', msg: '' }
@@ -288,6 +292,7 @@ export default {
       debounce(this._checkRpc, { name: 'custom', url: trimmedUrl })
     },
     checkCustomEthRpc(url) {
+      this.lastEthRpcCheck++
       const trimmedUrl = url.trim()
       if (!trimmedUrl) {
         this.hasErrorEthRpc = { type: '', msg: '' }
@@ -311,6 +316,7 @@ export default {
       this.hasErrorGraphApiKey = { type: 'is-warning', msg: 'invalid' }
     },
     async _checkRpc({ name, url }) {
+      const check = ++this.lastRpcCheck
       this.checkingRpc = true
       this.hasErrorRpc = { type: '', msg: '' }
 
@@ -318,6 +324,7 @@ export default {
         url,
         netId: this.netId
       })
+      if (check !== this.lastRpcCheck) return // another one was chosen
 
       if (isValid) {
         this.hasErrorRpc.type = 'is-primary'
@@ -331,6 +338,7 @@ export default {
       this.checkingRpc = false
     },
     async _checkEthRpc({ name, url }) {
+      const check = ++this.lastEthRpcCheck
       this.checkingRpc = true
       this.hasErrorEthRpc = { type: '', msg: '' }
 
@@ -339,6 +347,7 @@ export default {
         netId: 1,
         isEthRpc: true
       })
+      if (check !== this.lastEthRpcCheck) return
 
       if (isValid) {
         this.hasErrorEthRpc.type = 'is-primary'

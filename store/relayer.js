@@ -290,6 +290,9 @@ export const actions = {
     if (state.validRelayers.some((relayer) => Number(relayer.netId) !== Number(netId))) {
       commit('SAVE_VALIDATED_RELAYERS', [])
     }
+    if (state.selectedRelayer.isChosen && Number(state.selectedRelayer.netId) !== Number(netId)) {
+      commit('SET_SELECTED_RELAYER', { ...state.selectedRelayer, isChosen: false })
+    }
 
     try {
       const registeredRelayers = await relayerRegisterService(getters.ethProvider).getRelayers(
@@ -316,15 +319,13 @@ export const actions = {
       if (statuses.length) commit('SAVE_VALIDATED_RELAYERS', statuses) // else the last list is kept
       console.log('filtered statuses ', statuses)
 
-      const {
-        name,
-        realUrl,
-        address,
-        ethPrices,
-        stakeBalance,
-        tornadoServiceFee,
-        version
-      } = pickWeightedRandomRelayer(statuses, netId)
+      // The user's own choice is never replaced, only its fee can be new
+      const { isChosen, name: chosenName } = state.selectedRelayer
+      const chosenRelayer = isChosen && statuses.find((relayer) => relayer.name === chosenName)
+      if (isChosen && !chosenRelayer) return
+
+      const { name, realUrl, address, ethPrices, stakeBalance, tornadoServiceFee, version } =
+        chosenRelayer || pickWeightedRandomRelayer(statuses, netId)
 
       console.log('Selected relayer', name, tornadoServiceFee)
       commit('SET_SELECTED_RELAYER', {
@@ -334,7 +335,9 @@ export const actions = {
         url: realUrl,
         stakeBalance,
         tornadoServiceFee,
-        version
+        version,
+        isChosen: Boolean(chosenRelayer),
+        netId
       })
       if (rootState.application.withdrawNote) {
         dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true }).catch((err) =>
@@ -456,6 +459,7 @@ export const actions = {
     const config = networkConfig[`netId${netId}`]
     const contract = config.tokens[currency].instanceAddress[amount]
     let refusal
+    let isTimedOut = false
 
     try {
       const { proof, args } = rootState.application.notes[note]
@@ -471,7 +475,7 @@ export const actions = {
         { root: true }
       )
 
-      const response = await fetch(state.selectedRelayer.url + 'v1/tornadoWithdraw', {
+      const request = fetch(state.selectedRelayer.url + 'v1/tornadoWithdraw', {
         method: 'POST',
         mode: 'cors',
         cache: 'no-cache',
@@ -481,6 +485,11 @@ export const actions = {
         redirect: 'error',
         body: JSON.stringify(message)
       })
+      const timeout = sleep(60000).then(() => {
+        isTimedOut = true
+        throw new Error('Relayer has not answered in time')
+      })
+      const response = await Promise.race([request, timeout])
 
       if (response.status === 400) {
         const { error } = await response.json()
@@ -516,7 +525,7 @@ export const actions = {
       throw new Error(
         refusal
           ? this.app.i18n.t('relayerRefusal', { relayerName, reason: refusal })
-          : this.app.i18n.t('relayRequestFailed', { relayerName })
+          : this.app.i18n.t(isTimedOut ? 'relayRequestTimeout' : 'relayRequestFailed', { relayerName })
       )
     }
   },

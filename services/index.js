@@ -1,7 +1,6 @@
 import graph from './graph'
 
 export * from './mimc'
-export * from './bloom'
 export * from './registry'
 export * from './pedersen'
 export * from './merkleTree'

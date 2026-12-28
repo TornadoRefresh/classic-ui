@@ -18,14 +18,14 @@
               PROPOSAL_THRESHOLD: $n(proposalThreshold)
             })
           "
-          :active="!hasProposalThreshold"
+          :active="!canPropose"
           multilined
         >
           <b-button
             type="is-primary"
             :icon-left="isFetchingBalances ? '' : 'plus'"
             outlined
-            :disabled="!hasProposalThreshold"
+            :disabled="!canPropose"
             :loading="isFetchingBalances"
             @click="onCreateProposal"
           >
@@ -46,7 +46,6 @@ import { mapGetters, mapState } from 'vuex'
 import ProposalsListItem from '@/components/governance/ProposalsListItem'
 import ProposalsListSkeleton from '@/components/governance/ProposalsListSkeleton'
 
-const { toBN } = require('web3-utils')
 export default {
   components: {
     ProposalsListItem,
@@ -60,12 +59,7 @@ export default {
   },
   computed: {
     ...mapState('governance/gov', ['proposals']),
-    ...mapGetters('governance/gov', [
-      'isFetchingProposals',
-      'constants',
-      'isFetchingBalances',
-      'votingPower'
-    ]),
+    ...mapGetters('governance/gov', ['isFetchingProposals', 'constants', 'isFetchingBalances', 'canPropose']),
     ...mapGetters('token', ['toDecimals']),
     filteredProposals() {
       return this.proposals
@@ -76,10 +70,6 @@ export default {
           return true
         })
         .reverse()
-    },
-    hasProposalThreshold() {
-      const PROPOSAL_THRESHOLD = toBN(this.constants.PROPOSAL_THRESHOLD)
-      return toBN(this.votingPower).gte(PROPOSAL_THRESHOLD)
     },
     proposalThreshold() {
       return this.toDecimals(this.constants.PROPOSAL_THRESHOLD, 18)

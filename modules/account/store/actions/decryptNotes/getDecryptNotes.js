@@ -1,3 +1,5 @@
+import { getErrorReason } from '@/utils'
+
 export async function decryptNotes({ commit, dispatch }) {
   try {
     dispatch('loading/enable', { message: this.app.i18n.t('startDecryptingNotes') }, { root: true })
@@ -9,6 +11,10 @@ export async function decryptNotes({ commit, dispatch }) {
     }
 
     const events = await dispatch('application/getEncryptedNotes', {}, { root: true })
+
+    if (!events) {
+      throw new Error(this.app.i18n.t('notesAreNotLoaded'))
+    }
 
     const { transactions, statistic, unSpent } = await dispatch('_encryptFormatTx', { events, privateKey })
 
@@ -22,7 +28,7 @@ export async function decryptNotes({ commit, dispatch }) {
 
     return {
       unSpent,
-      spent: checkedTxs.length ? checkedTxs.length - unSpent : 0,
+      spent: transactions.length - unSpent,
       all: events.length ? events.length - 1 : 0
     }
   } catch (err) {
@@ -30,6 +36,11 @@ export async function decryptNotes({ commit, dispatch }) {
       type: 'SET_DOMAIN_FAILED',
       payload: { key: 'decryptNotes', errorMessage: err.message }
     })
+    dispatch(
+      'notice/addNoticeWithInterval',
+      { notice: { untranslatedTitle: getErrorReason(err, 300), type: 'danger' }, interval: 10000 },
+      { root: true }
+    )
   } finally {
     dispatch('loading/disable', {}, { root: true })
   }

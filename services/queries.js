@@ -67,7 +67,7 @@ export const GET_DEPOSITS = `
 
 export const GET_NOTE_ACCOUNTS = `
   query getNoteAccount($address: String!) {
-    noteAccounts(where: { address: $address }) {
+    noteAccounts(orderBy: index, orderDirection: asc, where: { address: $address }) {
       id
       index
       address

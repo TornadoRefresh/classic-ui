@@ -62,7 +62,7 @@ function sync(state) {
  * so neither its host nor RPC learn which pool or note is used.
  * Returns undefined if the index is turned off or can't be used, then the data must be loaded without it
  */
-export async function fromIndex(read, { isSynced = false } = {}) {
+export async function fromIndex(read, { isSynced = false, isFresh = false } = {}) {
   const url = window.localStorage.getItem('indexUrl') ?? INDEX_URL
   if (!url) {
     return undefined
@@ -99,6 +99,9 @@ export async function fromIndex(read, { isSynced = false } = {}) {
     })
 
     const load = async () => {
+      if (isFresh) {
+        state.synced = undefined
+      }
       if (isSynced) {
         await sync(state)
       }
@@ -120,10 +123,10 @@ export async function fromIndex(read, { isSynced = false } = {}) {
   }
 }
 
-export function fromPoolIndex({ netId, currency, amount }, read) {
+export function fromPoolIndex({ netId, currency, amount }, read, options) {
   if (Number(netId) !== 1) {
     return undefined
   }
 
-  return fromIndex((index) => read(index, `${currency}-${amount}`), { isSynced: true })
+  return fromIndex((index) => read(index, `${currency}-${amount}`), { isSynced: true, ...options })
 }

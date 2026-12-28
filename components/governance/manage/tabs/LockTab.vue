@@ -102,7 +102,7 @@ export default {
       return allowance.gte(amount)
     },
     disabledLock() {
-      return Number(this.amountToLock) && !this.hasEnoughApproval
+      return !Number(this.amountToLock) || !this.hasEnoughApproval
     },
     computedAmountToLock: {
       get() {
@@ -125,7 +125,7 @@ export default {
     },
     async onLock() {
       this.$store.dispatch('loading/enable', { message: this.$t('preparingTransactionData') })
-      if (this.signature.v) {
+      if (this.signature.v && this.signature.amount === this.amountToLock) {
         await this.lock()
       } else {
         await this.lockWithApproval({ amount: this.amountToLock })

@@ -2,6 +2,8 @@
 export default ({ store, isHMR, app }, inject) => {
   inject('preventMultitabs', main)
 }
+let isListening = false
+
 function main(store) {
   const id = Date.now()
   window.id = id
@@ -25,9 +27,12 @@ function main(store) {
       window.alert(
         'Multiple tabs opened. Your page will be closed. Please only use single instance of https://tornadocash.eth.limo/'
       )
-      window.location = 'https://t.me/TornadoCashOfficialDAO'
+      window.location = 'about:blank'
     }
   }
+
+  if (isListening) return
+  isListening = true
 
   // this event will only trigger when a window other than itself makes changes to local storage.
   setTimeout(() => {

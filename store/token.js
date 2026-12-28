@@ -162,6 +162,26 @@ export const actions = {
       const data = tokenInstance.methods
         .approve(tornadoProxy._address, amountToApprove.toString())
         .encodeABI()
+
+      // USDT on Mainnet refuses to change an allowance that isn't zero
+      if (netId === 1 && currency === 'usdt' && !toBN(state.allowance).isZero()) {
+        const reset = tokenInstance.methods.approve(tornadoProxy._address, '0')
+        await dispatch(
+          'metamask/sendTransaction',
+          {
+            method: 'eth_sendTransaction',
+            params: {
+              to: tokenInstance._address,
+              gas: numberToHex((await reset.estimateGas({ from: ethAccount })) + 30000),
+              data: reset.encodeABI()
+            },
+            watcherParams: { title: 'approve', successTitle: 'approved' },
+            isSaving: false
+          },
+          { root: true }
+        )
+      }
+
       const gas = await tokenInstance.methods
         .approve(tornadoProxy._address, amountToApprove.toString())
         .estimateGas({

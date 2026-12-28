@@ -11,6 +11,9 @@
         class="item"
         :class="{ 'is-active': chainId === netId }"
         :data-test="dataTest"
+        role="button"
+        tabindex="0"
+        @keydown.enter="setNetwork(chainId)"
         @click="setNetwork(chainId)"
       >
         <b-icon class="network-icon" :icon="`${name}`.replace(/\)?\s\(?/g, '-').toLowerCase()" />

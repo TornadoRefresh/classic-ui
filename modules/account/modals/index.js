@@ -52,7 +52,7 @@ const openRemoveAccountModal = ({ i18n, onConfirm }) => {
 }
 
 const openConfirmModal = ({ parent, ...props }) => {
-  createModal({ props, parent, component: SessionUpdate, customClass: 'dialog' })
+  createModal({ props, parent, component: SessionUpdate, customClass: 'dialog', canCancel: false })
 }
 
 export {

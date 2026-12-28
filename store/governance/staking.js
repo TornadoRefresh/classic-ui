@@ -2,6 +2,7 @@ import Web3 from 'web3'
 import { numberToHex, fromWei } from 'web3-utils'
 
 import networkConfig from '@/networkConfig'
+import { getErrorReason } from '@/utils'
 
 import TornadoStakingRewardsABI from '@/abis/TornadoStakingRewards.abi.json'
 
@@ -125,10 +126,10 @@ export const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(err, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )

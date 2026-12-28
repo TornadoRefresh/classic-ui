@@ -69,7 +69,8 @@ export default {
   },
   computed: {
     ...mapState('governance/gov', ['latestProposalId']),
-    ...mapGetters('governance/gov', ['isFetchingBalances']),
+    ...mapGetters('metamask', ['netId']),
+    ...mapGetters('governance/gov', ['isFetchingBalances', 'getWeb3']),
     address: {
       get() {
         return this.proposalAddress
@@ -127,7 +128,7 @@ export default {
         return false
       }
 
-      const code = await this.$provider.web3.eth.getCode(address)
+      const code = await this.getWeb3({ netId: this.netId }).eth.getCode(address)
 
       return code !== '0x'
     },

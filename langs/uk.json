@@ -163,7 +163,7 @@
   "failedToFetchAllDepositEvents": "Помилка отримання даних про депозити з контракту",
   "unknownError": "Невідома помилка",
   "unitInvalidValue": "[ethjs-unit] неприпустиме значення при перетворенні числа {value} в wei",
-  "tooManyDecimalPoints": "[ethjs-unit] занадто багато десяткових знаків при перетворенні числа {значення} в wei",
+  "tooManyDecimalPoints": "[ethjs-unit] занадто багато десяткових знаків при перетворенні числа {value} в wei",
   "tooManyDecimalPlaces": "[ethjs-unit] занадто багато знаків після коми при перетворенні числа {value} в wei",
   "settings": "Налаштування",
   "rpc": "Кінцева точка RPC",

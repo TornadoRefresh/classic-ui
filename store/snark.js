@@ -5,7 +5,6 @@ import axios from 'axios'
 import Web3 from 'web3'
 
 import { detectMob } from '@/utils'
-import networkConfig from '@/networkConfig'
 
 const { APP_ENS_NAME = 'tornadocash.eth' } = process.env
 
@@ -24,7 +23,7 @@ function buildGroth16() {
 }
 
 function getEns() {
-  const { url } = Object.values(networkConfig.netId1.rpcUrls)[0]
+  const { url } = window.$nuxt.$store.getters['settings/getRpc'](1)
   const provider = new Web3(url)
 
   return provider.eth.ens
@@ -82,7 +81,11 @@ async function fetchFile({ url, name, getProgress, id, retryAttempt = 0 }) {
 
     return buffer
   } catch (err) {
-    if (!id) {
+    // Public gateways get only the files that are checked: the names of the other ones tell which pool is used
+    if (retryAttempt > 0 && !FILE_HASHES[name]) {
+      throw err
+    }
+    if (retryAttempt > 0 && !id) {
       id = await getIPFSIdFromENS(APP_ENS_NAME)
     }
     const knownResources = [

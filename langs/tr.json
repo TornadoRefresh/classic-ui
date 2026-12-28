@@ -195,7 +195,7 @@
   "startDate": "Başlangıç tarihi",
   "endDate": "Bitiş tarihi",
   "quorum": "Quorum",
-  "quorumTooltip": "Bir teklifin oylama süresi {gün} sürer. Teklif, yalnızca çoğunluk oyu ve {oy} seçmen yetersayısına ulaşılırsa kabul edilir (Oy + Aleyhte oyların toplamı {oy}'dan büyükse).",
+  "quorumTooltip": "Bir teklifin oylama süresi {days} sürer. Teklif, yalnızca çoğunluk oyu ve {votes} seçmen yetersayısına ulaşılırsa kabul edilir (Oy + Aleyhte oyların toplamı {votes}'dan büyükse).",
   "for": "Öneriye Katıl",
   "against": "Karşı",
   "title": "Başlık",

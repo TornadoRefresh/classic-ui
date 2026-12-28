@@ -42,7 +42,7 @@ class IndexedDB {
       this.db = await new Promise((resolve, reject) => {
         // A tab with the previous version prevents the upgrade: work without the database instead of waiting for it
         const blocked = () => reject(new Error(INDEX_DB_ERROR))
-        openDB(this.dbName, 35, { ...this.options, blocked }).then(resolve, reject)
+        openDB(this.dbName, 36, { ...this.options, blocked }).then(resolve, reject)
         setTimeout(blocked, 10000) // the browser reports only the first waiting request as blocked
       }) // version (optional): Schema version, or undefined to open the current version.
       this.onEventHandler()
@@ -255,7 +255,7 @@ export default async (ctx, inject) => {
   ]
 
   for (const key of Object.keys(networkConfig)) {
-    const { tokens, nativeCurrency } = networkConfig[key]
+    const { tokens } = networkConfig[key]
 
     const netId = Number(key.replace('netId', ''))
 
@@ -270,13 +270,6 @@ export default async (ctx, inject) => {
 
     Object.keys(tokens).forEach((token) => {
       Object.keys(tokens[token].instanceAddress).forEach((amount) => {
-        if (nativeCurrency === token) {
-          stores.push({
-            name: `stringify_bloom_${netId}_${token}_${amount}`,
-            keyPath: 'hashBloom'
-          })
-        }
-
         stores.push(
           {
             name: `deposits_${netId}_${token}_${amount}`,

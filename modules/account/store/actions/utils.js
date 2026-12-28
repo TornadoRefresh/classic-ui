@@ -49,8 +49,7 @@ async function getEventsFromBlockPart({ echoContract, address, currentBlockNumbe
       encryptedAccount: event.returnValues.data
     }))
   } catch (err) {
-    console.log(`getEventsFromBlock has error: ${err.message}`)
-    return false
+    throw new Error(`getEventsFromBlock has error: ${err.message}`)
   }
 }
 

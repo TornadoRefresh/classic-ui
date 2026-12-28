@@ -3,15 +3,15 @@
 
 import Web3 from 'web3'
 import { utils } from 'ethers'
-import { ToastProgrammatic as Toast } from 'buefy'
 
 import networkConfig from '@/networkConfig'
 
 import GovernanceABI from '@/abis/Governance.abi.json'
 import AggregatorABI from '@/abis/Aggregator.abi.json'
 
-import { graph } from '@/services'
+import { graph, fromIndex } from '@/services'
 import { httpConfig } from '@/constants'
+import { getErrorReason, sleep } from '@/utils'
 
 const {
   numberToHex,
@@ -32,7 +32,8 @@ const state = () => {
     timestamp: 0,
     delegatedBalance: '0',
     isFetchingDelegatedBalance: false,
-    delegators: [],
+    delegators: [], // the one with the largest balance is the last
+    largestDelegatedBalance: '0',
     latestProposalId: {
       value: null,
       status: null
@@ -91,6 +92,11 @@ const getters = {
       .add(toBN(state.delegatedBalance))
       .toString(10)
   },
+  // A proposer must have the threshold alone
+  canPropose: (state) => {
+    const threshold = toBN(state.constants.PROPOSAL_THRESHOLD)
+    return toBN(state.lockedBalance).gte(threshold) || toBN(state.largestDelegatedBalance).gte(threshold)
+  },
   quorumVotes: (state, getters, rootState, rootGetters) => {
     return rootGetters['token/toDecimals'](state.constants.QUORUM_VOTES, 18)
   },
@@ -147,8 +153,9 @@ const mutations = {
   SAVE_FETCHING_DELEGATED_BALANCE(state, status) {
     this._vm.$set(state, 'isFetchingDelegatedBalance', status)
   },
-  SAVE_DELEGATORS(state, uniq) {
-    this._vm.$set(state, 'delegators', uniq)
+  SAVE_DELEGATORS(state, { delegators, largestDelegatedBalance }) {
+    this._vm.$set(state, 'delegators', delegators)
+    this._vm.$set(state, 'largestDelegatedBalance', largestDelegatedBalance)
   },
   SET_HAS_ACTIVE_PROPOSALS(state, condition) {
     this._vm.$set(state, 'hasActiveProposals', condition)
@@ -178,6 +185,9 @@ const proposalIntervalConstants = [
   // 'VOTING_DELAY',
   'VOTING_PERIOD'
 ]
+
+// One read for all who need it at the same time
+let indexedEvents
 
 const govConstants = ['PROPOSAL_THRESHOLD', 'QUORUM_VOTES']
 
@@ -258,10 +268,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -317,10 +327,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -371,11 +381,17 @@ const actions = {
       )
     } catch (e) {
       console.error('lockWithApproval', e.message)
-      Toast.open({
-        message: this.app.i18n.t('internalError'),
-        type: 'is-danger',
-        duration: 3000
-      })
+      dispatch(
+        'notice/addNoticeWithInterval',
+        {
+          notice: {
+            untranslatedTitle: getErrorReason(e, 300),
+            type: 'danger'
+          },
+          interval: 10000
+        },
+        { root: true }
+      )
     }
   },
   async castVote(context, payload) {
@@ -395,21 +411,47 @@ const actions = {
         delegators.push(ethAccount)
       }
 
-      const data = govInstance.methods.castDelegatedVote(delegators, id, support).encodeABI()
-      let dataWithTail = data
+      const getData = (voters) => {
+        const data = govInstance.methods.castDelegatedVote(voters, id, support).encodeABI()
 
-      if (contact || message) {
-        const value = JSON.stringify([contact, message])
-        const tail = utils.defaultAbiCoder.encode(['string'], [value])
-        dataWithTail = utils.hexConcat([data, tail])
+        if (contact || message) {
+          const value = JSON.stringify([contact, message])
+          const tail = utils.defaultAbiCoder.encode(['string'], [value])
+          return utils.hexConcat([data, tail])
+        }
+
+        return data
       }
 
-      const gas = await web3.eth.estimateGas({
-        from: ethAccount,
-        to: govInstance._address,
-        value: 0,
-        data: dataWithTail
-      })
+      const estimateGas = (data) =>
+        web3.eth.estimateGas({
+          from: ethAccount,
+          to: govInstance._address,
+          value: 0,
+          data
+        })
+
+      let dataWithTail = getData(delegators)
+      let gas
+
+      try {
+        gas = await estimateGas(dataWithTail)
+      } catch (err) {
+        // One delegator who has already voted can block the vote of all
+        const receipts = await Promise.all(
+          delegators.map((address) => govInstance.methods.getReceipt(id, address).call())
+        )
+        const voters = delegators.filter((address, i) => !receipts[i].hasVoted)
+
+        const isOtherVote = receipts.some((receipt) => receipt.hasVoted && receipt.support !== support)
+
+        if (isOtherVote || !voters.length || voters.length === delegators.length) {
+          throw err
+        }
+
+        dataWithTail = getData(voters)
+        gas = await estimateGas(dataWithTail)
+      }
 
       const callParams = {
         method: 'eth_sendTransaction',
@@ -447,10 +489,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -503,10 +545,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -559,10 +601,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -613,10 +655,10 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
@@ -667,16 +709,39 @@ const actions = {
         'notice/addNoticeWithInterval',
         {
           notice: {
-            title: 'internalError',
+            untranslatedTitle: getErrorReason(e, 300),
             type: 'danger'
           },
-          interval: 3000
+          interval: 10000
         },
         { root: true }
       )
     }
   },
-  async fetchProposals({ rootGetters, getters, commit }, { requestId }) {
+  // Undefined without the index. An error here must not turn off the index for the pools
+  loadIndexedEvents() {
+    if (!indexedEvents) {
+      const read = async (index) => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await index.governance()
+          } catch (err) {
+            console.error('loadIndexedEvents', err.message)
+            if (attempt === 3) return undefined
+            await sleep(1000 * attempt)
+          }
+        }
+      }
+      const clear = () => {
+        indexedEvents = undefined
+      }
+      indexedEvents = fromIndex(read)
+      indexedEvents.then(clear, clear)
+    }
+
+    return indexedEvents
+  },
+  async fetchProposals({ rootGetters, getters, commit, dispatch, state }, { requestId }) {
     let proposals = []
     try {
       commit('SAVE_FETCHING_PROPOSALS', true)
@@ -694,24 +759,19 @@ const actions = {
       let events = []
 
       if (netId === 1) {
-        const graphProposals = await graph.getProposalCreateds()
-
-        if (graphProposals.length) {
-          events = graphProposals.map((p) => ({
-            returnValues: {
-              id: Number(p.proposalId),
-              proposer: p.proposer,
-              target: p.target,
-              description: p.description
-            },
-            blockNumber: p.blockNumber
-          }))
-        }
+        const indexed = await dispatch('loadIndexedEvents')
+        events =
+          indexed?.proposals ||
+          (await graph.getProposalCreateds()).map((p) => ({ ...p, id: Number(p.proposalId) }))
       }
 
       const statuses = await statusesPromise
 
       const parseDescription = ({ id, text }) => {
+        if (!text && id !== 21) {
+          return { title: `Proposal #${id}`, description: '' }
+        }
+
         if (netId === 1) {
           switch (id) {
             case 1:
@@ -756,22 +816,23 @@ const actions = {
         return { title, description }
       }
 
-      proposals = events
-        .map(({ returnValues, blockNumber }, index) => {
-          const id = Number(returnValues.id)
-          const { state, startTime, endTime, forVotes, againstVotes } = statuses[index]
-          const { title, description } = parseDescription({ id, text: returnValues.description })
+      // Only the texts are from the events, the rest is read from the contract
+      proposals = statuses
+        .map(({ state, startTime, endTime, forVotes, againstVotes, target, proposer }, index) => {
+          const id = index + 1
+          const event = events.find((event) => event.id === id)
+          const { title, description } = parseDescription({ id, text: event?.description })
 
           return {
             id,
             title,
             description,
-            target: returnValues.target,
-            proposer: returnValues.proposer,
+            target,
+            proposer,
             endTime: Number(endTime),
             startTime: Number(startTime),
             status: ProposalState[Number(state)],
-            blockNumber,
+            blockNumber: event?.blockNumber,
             results: {
               for: fromWei(forVotes),
               against: fromWei(againstVotes)
@@ -787,6 +848,18 @@ const actions = {
       }
     } catch (e) {
       console.error('fetchProposals', e.message)
+      proposals = state.proposals
+      dispatch(
+        'notice/addNoticeWithInterval',
+        {
+          notice: {
+            untranslatedTitle: getErrorReason(e, 300),
+            type: 'danger'
+          },
+          interval: 10000
+        },
+        { root: true }
+      )
     } finally {
       commit('SAVE_PROPOSALS', proposals)
       commit('SAVE_FETCHING_PROPOSALS', false)
@@ -868,20 +941,39 @@ const actions = {
       let uniq = []
 
       if (netId === 1) {
-        const delegators = await graph.getDelegators({ delegatee: ethAccount.toLowerCase() })
+        const delegatee = ethAccount.toLowerCase()
+        const indexed = await dispatch('loadIndexedEvents')
+        let delegators
 
-        if (delegators.length) {
-          uniq = delegators.map((address) => toChecksumAddress(address))
+        if (indexed) {
+          // The last event of an account is valid
+          const delegatees = new Map()
+          for (const event of indexed.delegations) {
+            const isDelegated = event.type === 'delegate'
+            delegatees.set(event.account.toLowerCase(), isDelegated && event.delegatee.toLowerCase())
+          }
+          delegators = [...delegatees.keys()].filter((account) => delegatees.get(account) === delegatee)
+        } else {
+          delegators = await graph.getDelegators({ delegatee })
         }
+
+        uniq = delegators.map((address) => toChecksumAddress(address))
       }
 
       let balances = await aggregatorContract.methods.getGovernanceBalances(govInstance._address, uniq).call()
-      balances = balances.reduce((acc, balance, i) => {
-        acc = acc.add(toBN(balance))
-        return acc
-      }, toBN('0'))
+      // A delegator without balance would block the vote of all
+      const delegators = uniq
+        .map((address, i) => ({ address, balance: toBN(balances[i]) }))
+        .filter(({ balance }) => !balance.isZero())
+        .sort((a, b) => a.balance.cmp(b.balance))
+      balances = delegators.reduce((acc, { balance }) => acc.add(balance), toBN('0'))
       commit('SAVE_DELEGATED_BALANCE', balances.toString(10))
-      commit('SAVE_DELEGATORS', uniq)
+      commit('SAVE_DELEGATORS', {
+        delegators: delegators.map(({ address }) => address),
+        largestDelegatedBalance: delegators.length
+          ? delegators[delegators.length - 1].balance.toString(10)
+          : '0'
+      })
     } catch (e) {
       console.error('fetchDelegatedBalance', e.message)
     } finally {

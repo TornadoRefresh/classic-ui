@@ -19,7 +19,7 @@ const headers = {
 }
 
 async function removeOldPins() {
-  const maxPins = MAX_PINS - 1
+  const maxPins = MAX_PINS
 
   const res = await axios.get(`${baseUrl}/data/pinList?pageOffset=${maxPins}&status=pinned`, {
     headers
@@ -65,8 +65,8 @@ async function pinBuild() {
 }
 
 async function main() {
-  await removeOldPins()
   await pinBuild()
+  await removeOldPins()
 }
 
 main().catch((e) => {

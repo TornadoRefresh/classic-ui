@@ -28,6 +28,7 @@
           Metamask
         </button>
         <button
+          v-if="hasWalletConnect"
           class="button is-small is-background is-walletConnect"
           data-test="choose_wallet_option"
           @click="_web3Connect('walletConnect')"
@@ -51,6 +52,10 @@ export default {
   computed: {
     isMetamask() {
       return window.ethereum?.isMetaMask
+    },
+    // WalletConnect v1 works only with an own bridge, the public one is switched off
+    hasWalletConnect() {
+      return Boolean(process.env.WC_BRIDGE)
     },
     isGeneric() {
       return !this.isMetamask && window.ethereum

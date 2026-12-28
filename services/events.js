@@ -233,11 +233,12 @@ class EventService {
   }
 
   // Only from the index
-  getMerkleProof(commitment) {
+  getMerkleProof(commitment, options) {
     return fromPoolIndex(
       this,
       async (index, pool) =>
-        (await index.findDeposit(pool, commitment)) && index.merkleProof(pool, commitment)
+        (await index.findDeposit(pool, commitment)) && index.merkleProof(pool, commitment),
+      options
     )
   }
 

@@ -10,7 +10,8 @@ export const state = () => {
       usdc: '600920027684692',
       usdt: '600764414690498',
       wbtc: '15636492243151834302'
-    }
+    },
+    loadedPrices: {}
   }
 }
 
@@ -19,7 +20,7 @@ export const getters = {
     const netId = Number(rootGetters['metamask/netId'])
     const { url: rpcUrl } = rootState.settings[`netId${netId}`].rpc
 
-    return new TokenPriceOracle(rpcUrl)
+    return new TokenPriceOracle(rpcUrl, undefined, {}) // no default prices if RPC fails
   },
   tokenRate: (state, getters, rootState) => {
     return state.prices[rootState.application.selectedStatistic.currency]
@@ -40,12 +41,14 @@ export const mutations = {
       ...state.prices,
       ...prices
     }
+    state.loadedPrices = { ...state.loadedPrices, ...prices }
   }
 }
 
 export const actions = {
   async fetchTokenPrice({ getters, commit, dispatch, rootState }) {
     if (getters.isPriceWatcherDisabled) {
+      setTimeout(() => dispatch('fetchTokenPrice'), 1000 * 30) // the network can change
       return
     }
 

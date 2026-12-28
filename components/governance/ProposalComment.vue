@@ -10,9 +10,9 @@
 
         <div class="proposals-box--tag-item">
           <b-tooltip
-            :label="ens.voter || voter"
+            :label="ens.voter ? `${ens.voter} (${voter})` : voter"
             position="is-top"
-            :multilined="ens.voter && ens.voter.length > 50"
+            :multilined="Boolean(ens.voter)"
           >
             <a
               target="_blank"
@@ -26,9 +26,9 @@
 
         <div v-if="delegator" class="proposals-box--tag-item">
           <b-tooltip
-            :label="ens.delegator || delegator"
+            :label="ens.delegator ? `${ens.delegator} (${delegator})` : delegator"
             position="is-top"
-            :multilined="ens.delegator && ens.delegator.length > 50"
+            :multilined="Boolean(ens.delegator)"
           >
             <a
               target="_blank"

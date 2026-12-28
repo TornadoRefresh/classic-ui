@@ -122,6 +122,7 @@ export default {
   watch: {
     netId: {
       handler(netId) {
+        this.currentStep = 0
         this.sortAmounts()
       }
     }

@@ -83,8 +83,10 @@
 import { mapState, mapGetters, mapMutations } from 'vuex'
 import EthPurchase from '@/components/settings/EthPurchase'
 import WithdrawTotal from '@/components/withdraw/WithdrawTotal'
-import { debounce } from '@/utils'
+import { _debounce } from '@/utils'
 const { fromWei, toWei } = require('web3-utils')
+
+const debounceCheck = _debounce((check) => check(), 400)
 
 export default {
   components: {
@@ -115,7 +117,7 @@ export default {
   },
   computed: {
     ...mapGetters('token', ['toDecimals']),
-    ...mapGetters('metamask', ['networkConfig', 'nativeCurrency']),
+    ...mapGetters('metamask', ['networkConfig', 'nativeCurrency', 'netId']),
     ...mapGetters('metamask', {
       networkCurrency: 'currency'
     }),
@@ -166,7 +168,7 @@ export default {
   },
   beforeDestroy() {
     this.$root.$off('resetSettings', this.onReset)
-    this.lastCheck++
+    this.cancelCheck()
     this.updateFee()
   },
   methods: {
@@ -175,12 +177,18 @@ export default {
     getRelayerName({ name, tornadoServiceFee }) {
       return `${name} - ${tornadoServiceFee}%`
     },
+    cancelCheck() {
+      debounceCheck(() => {})
+      this.lastCheck++
+      this.checkingRelayer = false
+      this.isValidRelayer = false
+    },
     onInputCustomRelayer(url) {
+      this.cancelCheck()
       const trimmedUrl = url.toLowerCase().trim()
 
       if (!trimmedUrl) {
         this.hasErrorRelayer = { type: '', msg: '' }
-        this.isValidRelayer = false
         return
       }
       if (
@@ -190,23 +198,22 @@ export default {
       ) {
         this.hasErrorRelayer.type = 'is-warning'
         this.hasErrorRelayer.msg = this.$t('relayerShouldSupportSSL')
-        this.isValidRelayer = false
         return
       }
 
-      debounce(this.checkRelayer, { url, name: 'custom' })
+      debounceCheck(() => this.checkRelayer({ url, name: 'custom' }))
     },
     onChangeRelayer(keyName) {
+      this.cancelCheck()
       if (keyName === 'custom') {
         this.hasErrorRelayer = { type: '', msg: '' }
-        this.isValidRelayer = false
         this.customRelayerUrl = ''
         return
       }
 
       const { realUrl: url, name } = this.relayers.find((el) => el.name === keyName)
 
-      debounce(this.checkRelayer, { url, name })
+      debounceCheck(() => this.checkRelayer({ url, name }))
     },
     async checkRelayer({ url, name }) {
       if (this._isDestroyed) return
@@ -250,9 +257,8 @@ export default {
       }
     },
     onReset() {
-      this.lastCheck++
+      this.cancelCheck()
       this.hasErrorRelayer = { type: '', msg: '' }
-      this.checkingRelayer = false
       this.isValidRelayer = true
 
       this.setRelayer(this.defaultRelayer)
@@ -260,7 +266,9 @@ export default {
       this.setEthToReceive(this.defaultEthToReceive)
     },
     onSave() {
-      this.SET_SELECTED_RELAYER(this.relayer)
+      const { name, url, isChosen } = this.defaultRelayer
+      const isNew = this.relayer.name !== name || this.relayer.url !== url
+      this.SET_SELECTED_RELAYER({ ...this.relayer, isChosen: isNew || Boolean(isChosen), netId: this.netId })
 
       if (this.isEnabledEthPurchase) {
         this.SAVE_ETH_TO_RECEIVE({

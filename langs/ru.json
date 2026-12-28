@@ -164,7 +164,7 @@
   "failedToFetchAllDepositEvents": "Ошибка получения данных о депозитах из контракта",
   "unknownError": "Неизвестная ошибка",
   "unitInvalidValue": "[ethjs-unit] недопустимое значение при преобразовании числа {value} в wei",
-  "tooManyDecimalPoints": "[ethjs-unit] слишком много десятичных знаков при преобразовании числа {значения} в wei",
+  "tooManyDecimalPoints": "[ethjs-unit] слишком много десятичных знаков при преобразовании числа {value} в wei",
   "tooManyDecimalPlaces": "[ethjs-unit] слишком много знаков после запятой при преобразовании числа {value} в wei",
   "settings": "Настройки",
   "rpcDisclaimer": "После {linkOne} большинство конечных точек RPC подвергают цензуре депозиты, убедитесь, что ваш кошелек вручную настроен на работающую конечную точку. См. {linkTwo}, чтобы узнать о вариантах и ​​о том, {linkThree}",

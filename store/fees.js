@@ -15,6 +15,16 @@ const isRelayerBefore = (version, oldestPatch) => {
   return Number(minor) < 1 || (Number(minor) === 1 && Number(patch) < oldestPatch)
 }
 
+const createMainnetOracle = (rpcUrl, gasPrices) => {
+  const oracle = new TornadoFeeOracleV4(1, rpcUrl, gasPrices)
+  // Only the RPC of the user is asked. A quote fails without its gas price: the defaults are far too high
+  oracle.oracle.legacy.gasPrices = () => {
+    throw new Error('RPC has not sent the gas price')
+  }
+  oracle.getGasPriceParams = (speed, bumpPercent = 0) => oracle.oracle.getTxGasParams({ bumpPercent })
+  return oracle
+}
+
 // Number of the latest relayer fee quote. Only the latest quote is saved: the gas above is set per quote
 let lastQuote = 0
 
@@ -41,7 +51,7 @@ export const getters = {
 
     // Return old oracle for backwards compatibility, if chain is ETH Mainnet
     if (netId === 1) {
-      const oracle = new TornadoFeeOracleV4(netId, rpcUrl, gasPrices)
+      const oracle = createMainnetOracle(rpcUrl, gasPrices)
       // Tip floor 0.05 gwei instead of the 3 gwei default of @tornado/gas-price-oracle
       oracle.oracle.eip1559.configuration.minPriority = 0.05
       return oracle
@@ -53,7 +63,7 @@ export const getters = {
     // Mainnet relayers before 4.1.8 check the fee with the 3 gwei tip floor
     if (netId === 1 && isRelayerBefore(version, 8)) {
       const { gasPrices } = rootGetters['metamask/networkConfig']
-      return new TornadoFeeOracleV4(netId, rootState.settings.netId1.rpc.url, gasPrices)
+      return createMainnetOracle(rootState.settings.netId1.rpc.url, gasPrices)
     }
     return getters.oracle
   },
@@ -95,6 +105,7 @@ export const actions = {
       commit('SAVE_GAS_PARAMS', gasPriceParams)
     } catch (e) {
       console.error('fetchGasPrice', e)
+      dispatch('setDefaultGasPrice') // not the old one, on Mainnet the wallet sets the fees then
     } finally {
       setTimeout(() => dispatch('fetchGasPrice'), 2000 * pollInterval)
     }

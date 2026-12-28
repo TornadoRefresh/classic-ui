@@ -136,8 +136,8 @@ const actions = {
     commit('SAVE_COMMENTS', newComments.concat(comments))
   },
   async fetchVotedEvents(context, { proposal, comments }) {
-    const { rootGetters } = context
-    let { blockNumber: fromBlock } = proposal
+    const { rootGetters, dispatch } = context
+    let { blockNumber: fromBlock = 0 } = proposal
 
     const netId = rootGetters['metamask/netId']
 
@@ -149,7 +149,15 @@ const actions = {
       let votedEvents = []
 
       if (netId === 1) {
-        votedEvents = await graph.getProposalVotes({ proposalId: proposal.id, fromBlock })
+        const indexed = await dispatch('governance/gov/loadIndexedEvents', {}, { root: true })
+
+        if (indexed) {
+          votedEvents = indexed.votes
+            .filter((vote) => vote.proposalId === proposal.id && vote.blockNumber >= fromBlock)
+            .map((vote) => ({ ...vote, timestamp: vote.time }))
+        } else {
+          votedEvents = await graph.getProposalVotes({ proposalId: proposal.id, fromBlock })
+        }
       }
 
       console.log('fetchVotedEvents', votedEvents.length)

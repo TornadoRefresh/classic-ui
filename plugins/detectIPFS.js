@@ -7,15 +7,18 @@ function main() {
 
   const IPFS_GATEWAY_REGEXP = /.ipfs./
   const IPFS_LOCAL_REGEXP = /.ipfs.localhost:/
-  const IPFS_SOP_GATEWAY_REGEXP = /\/ipfs\//
+  const IPFS_SOP_GATEWAY_REGEXP = /^\/(ipfs|ipns)\//
 
-  if (IPFS_LOCAL_REGEXP.test(window.location.host) || whiteListedDomains.includes(window.location.host)) {
-    return false
-  } else if (
-    IPFS_GATEWAY_REGEXP.test(window.location.host) ||
-    IPFS_SOP_GATEWAY_REGEXP.test(window.location.host)
+  // The origin of a path gateway is shared by all sites that are opened through it
+  const isPathGateway = IPFS_SOP_GATEWAY_REGEXP.test(window.location.pathname)
+
+  if (
+    !isPathGateway &&
+    (IPFS_LOCAL_REGEXP.test(window.location.host) || whiteListedDomains.includes(window.location.host))
   ) {
-    console.warn('The page has been loaded from ipfs.io. LocalStorage is disabled')
+    return false
+  } else if (isPathGateway || IPFS_GATEWAY_REGEXP.test(window.location.host)) {
+    console.warn('The page has been loaded from an IPFS gateway. LocalStorage is disabled')
     return true
   }
 

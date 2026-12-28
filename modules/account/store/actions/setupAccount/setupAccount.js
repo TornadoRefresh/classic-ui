@@ -16,7 +16,9 @@ export async function setupAccount({ dispatch, commit, getters, rootState }, { p
 
     const { address, publicKey, hexPrivateKey, encryptedData } = account
 
+    let isSaved = false
     const callback = () => {
+      isSaved = true
       dispatch('createMutation', {
         type: 'CHECK_ACCOUNT',
         payload: { isExist: true }
@@ -46,6 +48,10 @@ export async function setupAccount({ dispatch, commit, getters, rootState }, { p
       from: ethAccount,
       callback
     })
+
+    if (!isSaved) {
+      throw new Error(this.app.i18n.t('transactionIsUnknown'))
+    }
 
     this.$sessionStorage.setItem(address, privateKey)
 

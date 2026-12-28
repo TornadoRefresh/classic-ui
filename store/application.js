@@ -18,6 +18,7 @@ import {
   saveAsFile,
   isEmptyArray,
   parseHexNote,
+  sleep,
   checkCommitments,
   buffPedersenHash
 } from '@/utils'
@@ -589,16 +590,19 @@ const actions = {
     const isKnownRoot = await contractInstance.methods.isKnownRoot(root).call()
 
     if (!isKnownRoot) {
-      throw new Error(this.app.i18n.t('invalidRoot'))
+      throw Object.assign(new Error(this.app.i18n.t('invalidRoot')), { isUnknownRoot: true })
     }
   },
   async buildTree({ dispatch, getters }, { currency, amount, netId, commitmentHex }) {
     const treeInstanceName = `${netId}_${currency}_${amount}`
     const params = { netId, amount, currency }
 
-    const proof = await getters.eventsInterface.getService(params).getMerkleProof(commitmentHex)
+    const eventService = getters.eventsInterface.getService(params)
 
-    if (proof) {
+    for (const isFresh of [false, true]) {
+      const proof = await eventService.getMerkleProof(commitmentHex, { isFresh })
+      if (!proof) break
+
       try {
         // An older root is valid too, but it could tell who has loaded which data
         const lastRoot = await getters
@@ -613,6 +617,7 @@ const actions = {
         return { root: proof.root, tree: { indexOf: () => proof.leafIndex, path: () => proof } }
       } catch (err) {
         console.error('Root from event index is not used:', err.message)
+        if (!isFresh) await sleep(3000) // there can be a new deposit
       }
     }
 
@@ -627,6 +632,10 @@ const actions = {
       dispatch('updateEvents', { ...params, type: eventsType.DEPOSIT })
     ])
 
+    if (!eventsData.isComplete) {
+      throw new Error(this.app.i18n.t('depositsAreNotLoaded'))
+    }
+
     const commitments = eventsData.events.map((el) => el.commitment.toString(10))
 
     let tree = cachedTree
@@ -640,14 +649,19 @@ const actions = {
     }
 
     const root = toFixedHex(tree.root)
-    await dispatch('checkRoot', { root, parsedNote: params })
+    try {
+      await dispatch('checkRoot', { root, parsedNote: params })
+    } catch (err) {
+      if (err.isUnknownRoot) await treeService.clearCache()
+      throw err
+    }
 
     await treeService.saveTree({ tree })
 
     return { tree, root }
   },
   async createSnarkProof(
-    { rootGetters, rootState, state, getters, dispatch },
+    { rootGetters, rootState, state, getters, dispatch, commit },
     { root, note, tree, recipient, leafIndex }
   ) {
     const { pathElements, pathIndices } = tree.path(leafIndex)
@@ -703,7 +717,24 @@ const actions = {
 
     if (Number(note.netId) === 1) {
       // The relayer, the ETH purchase or the gas price could have changed since the last quote
-      await dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true })
+      commit('SET_SELECTED_STATISTIC', { currency: note.currency, amount: Number(note.amount) })
+      if (note.currency !== nativeCurrency && !rootState.price.loadedPrices[note.currency]) {
+        try {
+          const prices = await rootGetters['price/priceOracle'].fetchPrices()
+          commit('price/SAVE_TOKEN_PRICES', prices, { root: true })
+        } catch (err) {
+          console.error('fetchPrices', err.message)
+        }
+        if (!rootState.price.loadedPrices[note.currency]) {
+          throw new Error(this.app.i18n.t('tokenPriceIsNotLoaded'))
+        }
+      }
+      try {
+        await dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true })
+      } catch (err) {
+        console.error('calculateWithdrawalFeeViaRelayer', err.message)
+        throw new Error(this.app.i18n.t('fetchGasPriceFailed'))
+      }
       if (getters.isNotEnoughTokens) {
         throw new Error(this.app.i18n.t('notEnoughTokens'))
       }
@@ -870,7 +901,10 @@ const actions = {
       })
 
       if (lastEvent) {
-        const { nextDepositIndex } = state.statistic[note.currency][note.amount]
+        const { nextDepositIndex } = await dispatch('getLastDepositIndex', note).catch((err) => {
+          console.error(err.message)
+          return state.statistic[note.currency][note.amount]
+        })
         const depositsPast = nextDepositIndex - lastEvent.leafIndex - 1
 
         const isSpent = await dispatch('checkSpentEventFromNullifier', note)
@@ -878,6 +912,7 @@ const actions = {
         return {
           isSpent,
           depositsPast,
+          from: lastEvent.from,
           timestamp: lastEvent.timestamp,
           leafIndex: lastEvent.leafIndex,
           txHash: lastEvent.transactionHash,
@@ -905,6 +940,7 @@ const actions = {
         return {
           to: lastEvent.to,
           fee: lastEvent.fee,
+          timestamp: lastEvent.timestamp,
           txHash: lastEvent.transactionHash,
           blockNumber: lastEvent.blockNumber
         }
@@ -918,7 +954,9 @@ const actions = {
       const toDecimals = rootGetters['token/toDecimals']
 
       const { currency, amount } = parseNote(withdrawNote)
-      const { fee, txHash, blockNumber, to } = await dispatch('loadWithdrawalEvent', { withdrawNote })
+      const { fee, txHash, blockNumber, to, timestamp } = await dispatch('loadWithdrawalEvent', {
+        withdrawNote
+      })
 
       const decimals = rootGetters['metamask/networkConfig'].tokens[currency].decimals
       const withdrawalAmount = toBN(rootGetters['token/fromDecimals'](amount.toString(), decimals)).sub(
@@ -928,9 +966,10 @@ const actions = {
       return {
         to,
         txHash,
+        timestamp,
         withdrawalBlock: blockNumber,
-        fee: toDecimals(fee, decimals, 4),
-        amount: toDecimals(withdrawalAmount, decimals, 4)
+        fee: toDecimals(fee, decimals, decimals),
+        amount: toDecimals(withdrawalAmount, decimals, decimals)
       }
     } catch (e) {
       console.error(`Method loadWithdrawalData has error: ${e}`)

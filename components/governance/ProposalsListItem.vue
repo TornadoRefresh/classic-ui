@@ -1,5 +1,5 @@
 <template>
-  <div class="proposals-box is-link" @click="onClick">
+  <div class="proposals-box is-link" role="link" tabindex="0" @click="onClick" @keydown.enter="onClick">
     <div class="columns is-gapless">
       <div class="column is-8-tablet is-9-desktop">
         <div class="proposals-box--title">

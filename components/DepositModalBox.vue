@@ -19,13 +19,13 @@
           <span class="icon icon-copy"></span>
         </button>
       </b-tooltip>
-      <b-tooltip :label="$t('saveNote')" position="is-top">
+      <b-tooltip v-if="!isMobile" :label="$t('saveNote')" position="is-top">
         <button class="button is-primary has-icon" @click="onSave">
           <span class="icon icon-save"></span>
         </button>
       </b-tooltip>
     </div>
-    <div v-show="isEnabledSaveFile" class="note">
+    <div v-show="isEnabledSaveFile && !isMobile" class="note">
       {{ $t('saveAsFile') }} <span class="has-text-primary">{{ filename }}</span>
     </div>
     <template v-if="!isSetupAccount">
@@ -66,7 +66,7 @@
 /* eslint-disable no-console */
 import { mapActions, mapState, mapGetters } from 'vuex'
 
-import { getErrorReason, sliceAddress } from '@/utils'
+import { detectMob, getErrorReason, sliceAddress } from '@/utils'
 import { ConnectButton } from '@/components/web3Connect'
 
 export default {
@@ -78,7 +78,8 @@ export default {
       isBackuped: false,
       tooltipCopy: this.$t('clickToCopy'),
       isEncrypted: false,
-      copyTimer: null
+      copyTimer: null,
+      isSending: false
     }
   },
   computed: {
@@ -86,6 +87,10 @@ export default {
     ...mapGetters('txHashKeeper', ['addressExplorerUrl']),
     ...mapGetters('encryptedNote', ['isSetupAccount', 'accounts', 'isEnabledSaveFile']),
     ...mapState('application', ['note', 'prefix']),
+    // Files can't be saved there, see saveAsFile
+    isMobile() {
+      return detectMob()
+    },
     isIPFS() {
       return this.$isLoadedFromIPFS()
     },
@@ -126,6 +131,8 @@ export default {
       this.$emit('close')
     },
     async _sendDeposit() {
+      if (this.isSending) return
+      this.isSending = true
       this.$store.dispatch('loading/enable', { message: this.$t('preparingTransactionData') })
       try {
         await this.sendDeposit({ isEncrypted: this.isEncrypted })
@@ -139,6 +146,7 @@ export default {
           interval: 10000
         })
       } finally {
+        this.isSending = false
         this.$store.dispatch('loading/disable')
       }
     },

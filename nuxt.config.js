@@ -1,6 +1,8 @@
 import { execSync } from 'child_process'
 import webpack from 'webpack'
 
+import networkConfig from './networkConfig'
+
 const hooks = (nuxtConfig) => ({
   'generate:page': (page) => {
     page.html = modifyHtml(page.html)
@@ -53,12 +55,12 @@ export default {
           "img-src 'self' data:;font-src data:;style-src 'self' 'unsafe-inline';connect-src *;script-src 'self' 'unsafe-eval' 'unsafe-inline';default-src 'self';object-src 'none';base-uri 'none';upgrade-insecure-requests;child-src blob:;worker-src blob:;"
       },
       {
-        name: 'Referer-Policy',
+        name: 'referrer',
         content: 'no-referrer'
       },
       {
         name: 'viewport',
-        content: 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+        content: 'width=device-width, initial-scale=1'
       },
       { name: 'theme-color', content: '#000403' },
       {
@@ -184,7 +186,6 @@ export default {
       new webpack.IgnorePlugin(/worker_threads/),
       new webpack.DefinePlugin({
         'process.env': JSON.stringify({
-          CHAINNODES_KEY: process.env.CHAINNODES_KEY,
           WC_BRIDGE: process.env.WC_BRIDGE,
           OLD_STORE_NAME: process.env.OLD_STORE_NAME,
           STORE_NAME: process.env.STORE_NAME,
@@ -222,7 +223,7 @@ export default {
   },
 
   provider: {
-    rpcUrl: `https://mainnet.chainnodes.org/${process.env.CHAINNODES_KEY}`
+    rpcUrl: Object.values(networkConfig.netId1.rpcUrls)[0].url
   },
 
   // todo make custom loading page

@@ -7,7 +7,7 @@ import { mapActions } from 'vuex'
 
 import Web3Connect from './Modal'
 
-import { detectMob } from '@/utils'
+import { detectMob, getErrorReason } from '@/utils'
 
 export default {
   inheritAttrs: false,
@@ -36,6 +36,10 @@ export default {
         })
       } catch (e) {
         console.error(e)
+        this.$store.dispatch('notice/addNoticeWithInterval', {
+          notice: { untranslatedTitle: getErrorReason(e, 300), type: 'danger' },
+          interval: 10000
+        })
       }
       this.$store.dispatch('loading/disable')
     },

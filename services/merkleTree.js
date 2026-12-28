@@ -3,7 +3,7 @@ import { MerkleTree, PartialMerkleTree } from '@tornado/fixed-merkle-tree'
 import { trees } from '@/constants'
 import { download } from '@/store/snark'
 import networkConfig from '@/networkConfig'
-import { mimc, bloomService } from '@/services'
+import { mimc } from '@/services'
 
 const supportedCaches = ['1', '56', '100', '137']
 
@@ -16,15 +16,6 @@ class MerkleTreeService {
     this.instanceName = instanceName
 
     this.idb = window.$nuxt.$indexedDB(netId)
-
-    this.bloomService = bloomService({
-      netId,
-      amount,
-      commitment,
-      instanceName,
-      fileFolder: 'trees',
-      fileName: `deposits_${netId}_${currency}_${amount}_bloom.json.gz`
-    })
   }
 
   getFileName(partNumber = trees.PARTS_COUNT) {
@@ -63,39 +54,30 @@ class MerkleTreeService {
     })
   }
 
+  // Always all parts: a host that is asked for one of them learns where the note is
+  downloadSlices() {
+    const partNumbers = Array.from({ length: trees.PARTS_COUNT }, (_, i) => i + 1)
+    return Promise.all(partNumbers.map((part) => this.downloadEdge(this.getFileName(part))))
+  }
+
+  // Adds the parts before the tree, back to the one with the commitment
+  extendTree(tree, slices) {
+    const { edgeIndex } = tree
+    const first = slices.find(({ elements }) => elements.includes(this.commitment))
+
+    if (first && first.edge.edgeIndex < edgeIndex) {
+      const elements = slices.flatMap(({ elements }) => elements)
+      tree.shiftEdge(first.edge, elements.slice(first.edge.edgeIndex, edgeIndex))
+    }
+
+    return tree
+  }
+
   async getTreeFromCache() {
     try {
-      const initialEdge = await this.downloadEdge(this.getFileName())
+      const slices = await this.downloadSlices()
 
-      const partialTree = this.createPartialTree(initialEdge)
-
-      if (initialEdge.elements.includes(this.commitment)) {
-        return partialTree
-      }
-
-      const isCacheHasCommitment = await this.bloomService.checkBloom()
-
-      if (!isCacheHasCommitment) {
-        return partialTree
-      }
-
-      let edge
-      let elements = []
-
-      for (let i = trees.PARTS_COUNT - 1; i > 0; i--) {
-        const slicedEdge = await this.downloadEdge(this.getFileName(i))
-
-        edge = slicedEdge.edge
-        elements = [].concat(slicedEdge.elements, elements)
-
-        if (slicedEdge.elements.includes(this.commitment)) {
-          break
-        }
-      }
-
-      partialTree.shiftEdge(edge, elements)
-
-      return partialTree
+      return this.extendTree(this.createPartialTree(slices[slices.length - 1]), slices)
     } catch (err) {
       return undefined
     }
@@ -119,34 +101,10 @@ class MerkleTreeService {
         ? PartialMerkleTree.deserialize(parsedTree, mimc.hash)
         : MerkleTree.deserialize(parsedTree, mimc.hash)
 
-      if (isPartial) {
-        const edgeIndex = savedTree.edgeIndex
-        const indexOfEvent = savedTree.indexOf(this.commitment)
+      const index = savedTree.indexOf(this.commitment)
 
-        // ToDo save edges mapping { edgeIndex, edgeSlice }
-        if (indexOfEvent === -1 && edgeIndex !== 0) {
-          const isCacheHasCommitment = await this.bloomService.checkBloom()
-
-          if (isCacheHasCommitment) {
-            let edge
-            let elements = []
-
-            for (let i = trees.PARTS_COUNT; i > 0; i--) {
-              const slicedEdge = await this.downloadEdge(this.getFileName(i))
-
-              if (edgeIndex > slicedEdge.edge.edgeIndex) {
-                edge = slicedEdge.edge
-                elements = [].concat(slicedEdge.elements, elements)
-              }
-
-              if (slicedEdge.elements.includes(this.commitment)) {
-                break
-              }
-            }
-
-            savedTree.shiftEdge(edge, elements)
-          }
-        }
+      if (isPartial && savedTree.edgeIndex !== 0 && index === -1) {
+        return this.extendTree(savedTree, await this.downloadSlices())
       }
 
       return savedTree
@@ -165,6 +123,16 @@ class MerkleTreeService {
       cachedTree = await this.getTreeFromCache()
     }
     return cachedTree
+  }
+
+  // A wrong tree or event would be used again
+  async clearCache() {
+    try {
+      await this.idb.clearStore({ storeName: `stringify_tree_${this.instanceName}` })
+      await this.idb.clearStore({ storeName: `deposits_${this.instanceName}` })
+    } catch (err) {
+      console.error('clearCache has error:', err.message)
+    }
   }
 
   async saveTree({ tree }) {

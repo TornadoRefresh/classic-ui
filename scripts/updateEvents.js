@@ -48,7 +48,12 @@ function filterWithdrawalEvents(events) {
 }
 
 function filterDepositEvents(events) {
-  return events.filter((e, index) => Number(e.leafIndex) === index)
+  const deposits = uniqBy(events, 'leafIndex').sort((a, b) => a.leafIndex - b.leafIndex)
+  const missing = deposits.findIndex((e, index) => Number(e.leafIndex) !== index)
+  if (missing !== -1) {
+    throw new Error(`Deposit ${missing} is missing`)
+  }
+  return deposits
 }
 
 async function main(netId, chosenToken, chosenEvent) {
@@ -86,7 +91,7 @@ async function main(netId, chosenToken, chosenEvent) {
         let events = await getPastEvents({
           type: eventName,
           fromBlock: cachedEvents.lastBlock + 1,
-          netId: netId,
+          netId,
           events: [],
           contractAttrs: [ABI, address]
         })

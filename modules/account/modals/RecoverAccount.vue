@@ -72,6 +72,7 @@ export default {
     ...recoverAccountMethods,
     async handleRecoverAccount() {
       await this.recoverAccountFromKey({ recoveryKey: this.recoveryKey })
+      if (this.recoverAccountFromKeyRequest.isError) return
       this.$emit('close')
       await this.getNotes()
     },
@@ -81,7 +82,7 @@ export default {
     },
     checkPrivateKey(recoveryKey) {
       try {
-        this.$provider.web3.eth.accounts.privateKeyToAccount(recoveryKey)
+        this.$provider.web3.eth.accounts.privateKeyToAccount(recoveryKey.trim())
         this.isValidRecoveryKey = true
       } catch {
         this.isValidRecoveryKey = false

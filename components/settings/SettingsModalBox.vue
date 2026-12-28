@@ -15,7 +15,7 @@
 </template>
 <script>
 /* eslint-disable no-console */
-import { mapState, mapMutations } from 'vuex'
+import { mapState, mapGetters, mapMutations } from 'vuex'
 
 import { RelayerTab, WalletTab } from '@/components/settings/tabs'
 
@@ -51,8 +51,16 @@ export default {
       defaultWithdrawType: 'withdrawType'
     }),
     ...mapState('relayer', ['isLoadingRelayers', 'validRelayers']),
+    ...mapGetters('application', ['isNotEnoughTokens']),
+    // The wallet option is less private. It is offered if relayers can't be used, also because of their fee
     isRelayersAvailable() {
-      return !this.isLoadingRelayers && this.validRelayers.length > 0
+      return (
+        !this.isLoadingRelayers &&
+        this.validRelayers.length > 0 &&
+        !this.isNotEnoughTokens &&
+        this.defaultWithdrawType === 'relayer' &&
+        this.withdrawType === 'relayer'
+      )
     }
   },
   created() {

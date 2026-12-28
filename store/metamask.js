@@ -66,7 +66,7 @@ const getters = {
         if (window.ethereum) {
           return window.ethereum
         } else {
-          throw new Error(this.app.i18n.t('networkDoesNotHaveEthereumProperty'))
+          throw new Error('No Ethereum wallet was found in the browser')
         }
     }
   },

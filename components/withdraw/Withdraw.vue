@@ -177,6 +177,7 @@ export default {
       withdrawAddress: '',
       withdrawNote: '',
       depositsPast: null,
+      hasDefaultFee: false,
       depositTxHash: null,
       depositTimestamp: null,
       isSpent: false,
@@ -292,6 +293,8 @@ export default {
             type: this.$t('error'),
             message: this.$t('changeNetworkNote')
           }
+        } else if (this.withdrawNote) {
+          this.loadNote(this.withdrawNote)
         } else {
           this.error = {
             type: '',
@@ -300,72 +303,7 @@ export default {
         }
       }
     },
-    withdrawNote: {
-      async handler(withdrawNote) {
-        this.error = {
-          type: '',
-          message: ''
-        }
-
-        try {
-          this.$store.dispatch('loading/enable', { message: this.$t('gettingTheNoteData') })
-          this.isSpent = false
-          this.depositsPast = null
-          this.depositTxHash = null
-          this.depositTimestamp = null
-
-          if (!this.hasErrorNote) {
-            const [tornadoPrefix, currency, amount, noteNetId, note] = this.withdrawNote.split('-')
-            if (tornadoPrefix !== 'tornado') {
-              this.$store.dispatch('loading/disable')
-              this.withdrawNote = `tornado-${currency}-${amount}-${noteNetId}-${note}`
-              return
-            }
-            this.$store.commit('application/SET_WITHDRAW_NOTE', withdrawNote)
-            const netIdMissmatch = Number(noteNetId) !== Number(this.netId)
-
-            if (netIdMissmatch) {
-              throw new Error(this.$t('changeNetworkNote'))
-            }
-
-            const event = await this.$store.dispatch('application/loadDepositEvent', { withdrawNote })
-
-            if (!event) {
-              throw new Error(this.$t('thereIsNoRelatedDeposit'))
-            }
-
-            const { timestamp, txHash, isSpent, depositsPast = 0 } = event
-
-            if (isSpent) {
-              this.$store.dispatch('notice/addNoticeWithInterval', {
-                notice: {
-                  title: 'noteWasAlreadySpent',
-                  type: 'warning'
-                },
-                interval: 5000
-              })
-            }
-            this.$store.dispatch('application/setAndUpdateStatistic', { currency, amount: Number(amount) })
-            this.$store.dispatch('loading/updateProgress', { progress: -1 })
-            this.depositsPast = Number(depositsPast) <= 0 ? 0 : depositsPast
-            this.depositTxHash = txHash
-            this.depositTimestamp = timestamp
-            this.isSpent = isSpent
-            // It sets the default ETH purchase, which must not change after the note is loaded
-            await this.$store
-              .dispatch('fees/calculateWithdrawalFeeViaRelayer', { isNewNote: true })
-              .catch((err) => console.error('calculateWithdrawalFeeViaRelayer', err.message))
-          }
-        } catch (err) {
-          this.error = {
-            type: this.$t('error'),
-            message: err.message
-          }
-        } finally {
-          this.$store.dispatch('loading/disable')
-        }
-      }
-    },
+    withdrawNote: 'loadNote',
     '$i18n.locale'() {
       this.timePastToRender()
     },
@@ -393,6 +331,79 @@ export default {
     })
   },
   methods: {
+    async loadNote(withdrawNote) {
+      this.error = {
+        type: '',
+        message: ''
+      }
+
+      try {
+        this.$store.dispatch('loading/enable', { message: this.$t('gettingTheNoteData') })
+        this.isSpent = false
+        this.depositsPast = null
+        this.depositTxHash = null
+        this.depositTimestamp = null
+
+        if (!this.hasErrorNote) {
+          const [tornadoPrefix, currency, amount, noteNetId, note] = this.withdrawNote.split('-')
+          if (tornadoPrefix !== 'tornado') {
+            this.$store.dispatch('loading/disable')
+            this.withdrawNote = `tornado-${currency}-${amount}-${noteNetId}-${note}`
+            return
+          }
+          this.$store.commit('application/SET_WITHDRAW_NOTE', withdrawNote)
+          const netIdMissmatch = Number(noteNetId) !== Number(this.netId)
+
+          if (netIdMissmatch) {
+            throw new Error(this.$t('changeNetworkNote'))
+          }
+
+          const event = await this.$store.dispatch('application/loadDepositEvent', { withdrawNote })
+          if (withdrawNote !== this.withdrawNote) return // another note was entered
+
+          if (!event) {
+            throw new Error(this.$t('thereIsNoRelatedDeposit'))
+          }
+
+          const { timestamp, txHash, isSpent, depositsPast = 0 } = event
+
+          if (isSpent) {
+            this.$store.dispatch('notice/addNoticeWithInterval', {
+              notice: {
+                title: 'noteWasAlreadySpent',
+                type: 'warning'
+              },
+              interval: 5000
+            })
+          }
+          this.$store.dispatch('application/setAndUpdateStatistic', { currency, amount: Number(amount) })
+          this.$store.dispatch('loading/updateProgress', { progress: -1 })
+          this.depositsPast = Number(depositsPast) <= 0 ? 0 : depositsPast
+          this.depositTxHash = txHash
+          this.depositTimestamp = timestamp
+          this.isSpent = isSpent
+          await this.loadDefaultFee()
+        }
+      } catch (err) {
+        if (withdrawNote !== this.withdrawNote) return
+        this.error = {
+          type: this.$t('error'),
+          message: err.message
+        }
+      } finally {
+        if (withdrawNote === this.withdrawNote) this.$store.dispatch('loading/disable')
+      }
+    },
+    // It sets the default ETH purchase, which must not change after the note is loaded
+    async loadDefaultFee() {
+      try {
+        this.hasDefaultFee = false
+        await this.$store.dispatch('fees/calculateWithdrawalFeeViaRelayer', { isNewNote: true })
+        this.hasDefaultFee = true
+      } catch (err) {
+        console.error('calculateWithdrawalFeeViaRelayer', err.message)
+      }
+    },
     async getKeys() {
       try {
         this.isFileError = false
@@ -447,6 +458,13 @@ export default {
 
       try {
         this.$store.dispatch('loading/enable', { message: this.$t('generatingProof') })
+
+        if (this.withdrawType === 'relayer' && !this.hasDefaultFee) {
+          await this.loadDefaultFee()
+          if (!this.hasDefaultFee) {
+            throw new Error(this.$t('fetchGasPriceFailed'))
+          }
+        }
 
         await this.$store.dispatch('application/prepareWithdraw', {
           note: this.withdrawNote,

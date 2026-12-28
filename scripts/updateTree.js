@@ -2,7 +2,6 @@ import 'dotenv/config'
 
 import fs from 'fs'
 
-import BloomFilter from 'bloomfilter.js'
 import { MerkleTree } from '@tornado/fixed-merkle-tree'
 import { buildMimcSponge } from 'circomlibjs'
 
@@ -59,7 +58,7 @@ function createTreeZip(netId) {
   } catch {}
 }
 
-async function createTree(netId) {
+function createTree(netId) {
   try {
     const config = networkConfig[`netId${netId}`]
     const { nativeCurrency, currencyName, deployedBlock } = config
@@ -85,8 +84,6 @@ async function createTree(netId) {
         })
 
         console.log('events', events.length)
-
-        const bloom = new BloomFilter(events.length) // to reduce the number of false positives
 
         const eventsData = events.reduce(
           (acc, { leafIndex, commitment, ...rest }, i) => {
@@ -114,9 +111,6 @@ async function createTree(netId) {
 
         slices.forEach((slice, index) => {
           slice.metadata = slice.elements.reduce((acc, curr) => {
-            if (index < trees.PARTS_COUNT - 1) {
-              bloom.add(curr)
-            }
             acc.push(eventsData.metadata[curr])
             return acc
           }, [])
@@ -125,10 +119,6 @@ async function createTree(netId) {
 
           fs.writeFileSync(`${filePath}_slice${index + 1}.json`, sliceJson)
         })
-
-        const bloomCache = bloom.serialize()
-
-        fs.writeFileSync(`${filePath}_bloom.json`, bloomCache)
       }
     }
   } catch (e) {
@@ -150,7 +140,7 @@ async function main() {
 
   await initMimc()
 
-  await createTree(chain)
+  createTree(chain)
 
   createTreeZip(chain)
 }

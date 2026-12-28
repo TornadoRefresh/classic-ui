@@ -39,7 +39,7 @@
               {{ $t('deposit') }}
               <span>{{
                 txDepositInfo.amount
-                  ? `${$n(txDepositInfo.amount)} ${getSymbol(txDepositInfo.currency)}`
+                  ? `${formatAmount(txDepositInfo.amount)} ${getSymbol(txDepositInfo.currency)}`
                   : '-'
               }}</span>
             </h3>
@@ -116,12 +116,12 @@
               {{ $t('withdrawal') }}
               <span v-if="txDepositInfo.currency !== 'etc'">{{
                 txWithdrawalInfo.amount
-                  ? `${$n(txWithdrawalInfo.amount)} ${getSymbol(txDepositInfo.currency)}`
+                  ? `${formatAmount(txWithdrawalInfo.amount)} ${getSymbol(txDepositInfo.currency)}`
                   : '-'
               }}</span>
               <span v-if="txDepositInfo.currency === 'etc'">{{
                 txWithdrawalInfo.amount
-                  ? `${$n(txWithdrawalInfo.amount * 0.997)} ${getSymbol(txDepositInfo.currency)}`
+                  ? `${formatAmount(txWithdrawalInfo.amount * 0.997)} ${getSymbol(txDepositInfo.currency)}`
                   : '-'
               }}</span>
             </h3>
@@ -142,14 +142,18 @@
               }}
               <span v-if="txDepositInfo.currency === 'etc'" class="fee">{{
                 txWithdrawalInfo.fee
-                  ? `${$t('poolFee')} ${$n(txWithdrawalInfo.amount * 0.003)}
+                  ? `${$t('poolFee')} ${formatAmount(txWithdrawalInfo.amount * 0.003)}
                 ${getSymbol(txDepositInfo.currency)},
-                ${$t('relayerFee')} ${$n(txWithdrawalInfo.fee)} ${getSymbol(txDepositInfo.currency)}`
+                ${$t('relayerFee')} ${formatAmount(txWithdrawalInfo.fee)} ${getSymbol(
+                      txDepositInfo.currency
+                    )}`
                   : $t('relayerFee')
               }}</span>
               <span v-if="txDepositInfo.currency !== 'etc'" class="fee">{{
                 txWithdrawalInfo.fee
-                  ? `${$t('relayerFee')} ${$n(txWithdrawalInfo.fee)} ${getSymbol(txDepositInfo.currency)}`
+                  ? `${$t('relayerFee')} ${formatAmount(txWithdrawalInfo.fee)} ${getSymbol(
+                      txDepositInfo.currency
+                    )}`
                   : $t('relayerFee')
               }}</span>
             </div>
@@ -244,7 +248,7 @@ import networkConfig from '@/networkConfig'
 import { parseNote, hashRender } from '@/utils'
 import Verified from '@/components/icons/Verified'
 
-const { isHexStrict } = require('web3-utils')
+const { isHexStrict, toChecksumAddress } = require('web3-utils')
 
 export default {
   components: {
@@ -329,7 +333,8 @@ export default {
 
           const { timestamp, txHash, isSpent } = event
 
-          const receipt = await this.getTransactionReceipt(txHash)
+          // RPC could link the deposit to the withdrawal, so it is asked only for what the events don't have
+          const from = event.from || (await this.getTransactionReceipt(txHash)).from
 
           const { nullifierHex, commitmentHex } = parseNote(withdrawNote)
 
@@ -339,19 +344,19 @@ export default {
             isSpent,
             txHash,
             timestamp,
-            from: receipt.from,
+            from: toChecksumAddress(from),
             commitment: commitmentHex
           }
 
           if (isSpent) {
-            const { withdrawalBlock, txHash, to, fee, amount } = await this.$store.dispatch(
+            const { withdrawalBlock, txHash, to, fee, amount, ...withdrawal } = await this.$store.dispatch(
               'application/loadWithdrawalData',
               {
                 withdrawNote
               }
             )
 
-            const { timestamp } = await this.getBlock(withdrawalBlock)
+            const timestamp = withdrawal.timestamp || (await this.getBlock(withdrawalBlock)).timestamp
 
             this.txWithdrawalInfo = {
               amount,
@@ -373,6 +378,9 @@ export default {
     }
   },
   methods: {
+    formatAmount(value) {
+      return this.$n(value, { maximumFractionDigits: 18 })
+    },
     getTransactionReceipt(txHash) {
       return this.getEthInstance.getTransactionReceipt(txHash)
     },
@@ -411,15 +419,15 @@ export default {
       const endFirstColumnX = splitColumnSize + padding
       const startSecondColumnX = splitColumnSize + padding * 2
 
-      const depositAmount = `${this.$n(this.txDepositInfo.amount)} ${this.getSymbol(
+      const depositAmount = `${this.formatAmount(this.txDepositInfo.amount)} ${this.getSymbol(
         this.txDepositInfo.currency
       )}`
-      const withdrawalAmount = `${this.$n(this.txWithdrawalInfo.amount)} ${this.getSymbol(
+      const withdrawalAmount = `${this.formatAmount(this.txWithdrawalInfo.amount)} ${this.getSymbol(
         this.txDepositInfo.currency
       )}`
-      const fee = `${this.$t('relayerFee', 'en')} ${this.$n(this.txWithdrawalInfo.fee)} ${this.getSymbol(
-        this.txDepositInfo.currency
-      )}`
+      const fee = `${this.$t('relayerFee', 'en')} ${this.formatAmount(
+        this.txWithdrawalInfo.fee
+      )} ${this.getSymbol(this.txDepositInfo.currency)}`
 
       // save current moment locale
       const locale = this.$moment.locale()
@@ -510,8 +518,11 @@ export default {
       doc.setFontSize(14).text(this.$t('deposit', 'en'), padding, 75)
       doc.text(this.$t('withdrawal', 'en'), startSecondColumnX, 75)
       doc.text(this.$t('warning', 'en'), padding, 200)
-      doc.setFontStyle('bold').text(depositAmount, endFirstColumnX, 75, null, null, 'right')
-      doc.text(withdrawalAmount, endX, 75, null, null, 'right')
+      const setSize = (amount) => doc.setFontSize(amount.length > 19 ? 8 : 14) // else it covers the heading
+      setSize(depositAmount)
+        .setFontStyle('bold')
+        .text(depositAmount, endFirstColumnX, 75, null, null, 'right')
+      setSize(withdrawalAmount).text(withdrawalAmount, endX, 75, null, null, 'right')
 
       const logo = require('@/assets/img/tornado_black.png')
       const imgLogo = new Image()

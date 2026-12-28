@@ -37,7 +37,6 @@
     "arraybuffer-loader": "^1.0.8",
     "base-path-converter": "^1.0.2",
     "bignumber.js": "^9.0.0",
-    "bloomfilter.js": "^1.0.2",
     "circomlibjs": "0.1.2",
     "cross-env": "7.0.3",
     "crypto": "^1.0.1",
