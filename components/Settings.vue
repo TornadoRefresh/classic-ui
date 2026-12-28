@@ -121,7 +121,7 @@
           :use-html5-validation="false"
         ></b-input>
       </div>
-      <p v-if="!isIndexUrlValid" class="help is-warning">invalid</p>
+      <p v-if="!isIndexUrlValid" class="help is-warning">invalid, use https://host#key</p>
     </div>
     <div class="buttons buttons__halfwidth">
       <b-button type="is-primary" outlined data-test="button_reset_rpc" @mousedown.prevent @click="onReset">
@@ -193,7 +193,9 @@ export default {
     isIndexUrlValid() {
       return (
         !this.indexUrl.trim() ||
-        this.indexUrl.split(',').every((url) => /^https?:\/\/[^\s/]+\S*$/.test(url.trim()))
+        this.indexUrl
+          .split(',')
+          .every((url) => /^https?:\/\/[^\s/#]+[^\s#]*(#[0-9a-f]{64})?$/.test(url.trim()))
       )
     }
   },
