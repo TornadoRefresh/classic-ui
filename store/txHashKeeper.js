@@ -421,9 +421,6 @@ export const actions = {
 
       tx.note = encrypted ? encrypted.note : hexNote
 
-      const blockNumber = await dispatch('getBlockNumber', { txHash })
-      tx.blockNumber = blockNumber
-
       if (deposit && deposit.txHash) {
         txMutation = 'UPDATE_DEPOSIT'
         tx.txHash = deposit.txHash
@@ -439,19 +436,5 @@ export const actions = {
     }
 
     commit(txMutation, tx)
-  },
-  async getBlockNumber({ rootState }, { txHash }) {
-    try {
-      const { netId } = rootState.metamask
-      const { url } = rootState.settings[`netId${netId}`].rpc
-
-      const web3 = this.$provider.getWeb3(url)
-
-      const { blockNumber } = await web3.eth.getTransaction(txHash)
-
-      return blockNumber
-    } catch (err) {
-      console.log('getBlockNumber has error:', err.message)
-    }
   }
 }

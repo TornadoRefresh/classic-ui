@@ -730,17 +730,14 @@ const actions = {
     // Recalculate proof with actual fee and refund
     return calculateSnarkProof()
   },
-  async prepareWithdraw({ getters, dispatch, commit }, { note, recipient }) {
+  async prepareWithdraw({ dispatch, commit }, { note, recipient }) {
     commit('REMOVE_PROOF', { note })
     try {
       const parsedNote = parseNote(note)
 
       const { tree, root } = await dispatch('buildTree', parsedNote)
 
-      const isSpent = await getters
-        .instanceContract(parsedNote)
-        .methods.isSpent(parsedNote.nullifierHex)
-        .call()
+      const isSpent = await dispatch('checkSpentEventFromNullifier', parsedNote)
 
       if (isSpent) {
         throw new Error(this.app.i18n.t('noteHasBeenSpent'))

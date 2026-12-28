@@ -3,7 +3,7 @@ import Web3 from 'web3'
 import BN from 'bignumber.js'
 import namehash from 'eth-ens-namehash'
 
-import { httpConfig } from '@/constants'
+import { eventsType, httpConfig } from '@/constants'
 import { schema, relayerRegisterService } from '@/services'
 import { createChainIdState, getErrorReason, parseNote, parseSemanticVersion, sleep } from '@/utils'
 
@@ -11,6 +11,7 @@ import ENSABI from '@/abis/ENS.abi.json'
 import networkConfig from '@/networkConfig'
 
 const JOB_TIMEOUT = 15 * 60 * 1000 // how long one page watches a withdrawal
+const PENDING_TIME = 5 * 60 // seconds, a transaction that isn't in the events yet can be pending
 const JOB_LIFETIME = 24 * 60 * 60 // seconds, an unknown result is checked again when the UI is opened within this time
 const MAX_FAILED_REQUESTS = 5 // in a row, then the relayer counts as lost
 
@@ -584,44 +585,35 @@ export const actions = {
       { root: true }
     )
   },
-  // Asks the RPC of the user, the relayer isn't trusted. Returns the hash if the note is spent,
-  // false if the withdrawal hasn't happened, and undefined if it can't be told yet
-  async getWithdrawalTxHash({ state, rootState, rootGetters, dispatch }, { id, netId, type }) {
+  // Looks for the withdrawal in the events, the relayer isn't trusted. RPC must not learn the note or the transaction,
+  // so it isn't asked for them. Returns the hash if the note is spent, false if the withdrawal hasn't happened,
+  // and undefined if it can't be told yet
+  async getWithdrawalTxHash({ state, rootState, dispatch }, { id, netId, type }) {
     try {
-      const { note, txHash } = state.jobs[`netId${netId}`][type][id]
+      const { note, txHash, timestamp } = state.jobs[`netId${netId}`][type][id]
       const parsedNote = parseNote(note)
-      const contract = rootGetters['application/instanceContract'](parsedNote)
-      const web3 = this.$provider.getWeb3(rootState.settings[`netId${netId}`].rpc.url)
-
-      const isSpent = await contract.methods.isSpent(parsedNote.nullifierHex).call()
-      const receipt =
-        txHash &&
-        (await web3.eth.getTransactionReceipt(txHash).catch((err) => {
-          console.error('getTransactionReceipt', err.message)
-        }))
-
-      if (!isSpent) {
-        return txHash && !receipt ? undefined : false // without a receipt the transaction can be pending
-      }
-
-      const isWithdrawal = receipt?.logs.some(
-        ({ address, data }) =>
-          address.toLowerCase() === contract._address.toLowerCase() &&
-          data.includes(parsedNote.nullifierHex.slice(2))
-      )
-      if (isWithdrawal) {
-        return txHash
-      }
 
       // Events are loaded from the RPC of the selected network
-      if (Number(rootState.metamask.netId) === Number(netId)) {
-        const event = await dispatch(
-          'application/loadWithdrawalEvent',
-          { withdrawNote: note },
-          { root: true }
-        )
-        return event?.txHash
+      if (Number(rootState.metamask.netId) !== Number(netId)) {
+        return
       }
+
+      const event = await dispatch(
+        'application/loadEvent',
+        {
+          note: parsedNote,
+          type: eventsType.WITHDRAWAL,
+          eventName: 'nullifierHash',
+          eventToFind: parsedNote.nullifierHex
+        },
+        { root: true }
+      )
+      if (event) {
+        return event.transactionHash
+      }
+
+      const isPending = txHash && Date.now() / 1000 - timestamp < PENDING_TIME
+      return isPending ? undefined : false
     } catch (err) {
       console.error('getWithdrawalTxHash', err.message)
     }
