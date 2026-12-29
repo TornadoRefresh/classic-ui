@@ -304,6 +304,10 @@ export default {
       }
     },
     withdrawNote: 'loadNote',
+    // The user has chosen an ETH purchase, the default must not replace it
+    ethToReceive(value) {
+      if (value !== this.$store.state.application.defaultEthToReceive) this.hasDefaultFee = true
+    },
     '$i18n.locale'() {
       this.timePastToRender()
     },
